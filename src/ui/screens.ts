@@ -1,15 +1,20 @@
 import {
-  HERO_MAX_HP,
+  HERO_CLASS_CATALOG,
   HERO_MAX_SHIELD,
+  SEAL_CATALOG,
   type DailySeed,
   type GameMode,
   type GameState,
+  type HeroClassId,
+  type SealId,
 } from '../engine/types';
 import type { DailyRunRecord } from '../services/storage';
 import { Icons } from './icons';
 
 export interface ScreensCallbacks {
   readonly onSelectMode: (mode: GameMode) => void;
+  readonly onSelectClass: (heroClass: HeroClassId) => void;
+  readonly onChooseSeal: (sealId: SealId) => void;
   readonly onRestart: () => void;
   readonly onToggleMute: () => void;
   readonly onShare: () => Promise<boolean>;
@@ -25,6 +30,8 @@ export interface HudSnapshot {
   readonly todaySeed: DailySeed;
   readonly todayDailyRecord: DailyRunRecord | null;
   readonly isOfficialDailyAttempt: boolean;
+  readonly unlockedClasses: readonly HeroClassId[];
+  readonly swapArmed: boolean;
   readonly muted: boolean;
   readonly isNewBestClassic?: boolean;
   readonly lockedOfficialDaily?: boolean;
@@ -32,31 +39,45 @@ export interface HudSnapshot {
 
 /**
  * Interface papier gravé & encre, zéro carte flottante et zéro badge SaaS :
- * - Une seule barre supérieure intégrée (Fourfold, Classique / Jour, Score brut, Combo, Étage, ?, Son)
- * - Deux jauges rectangulaires segmentées en 10 crans physiques en bas (PV & Bouclier)
- * - Overlay Game Over conçu comme une carte imprimée frappée du tampon rouge DÉFAITE
+ * - Barre supérieure fine intégrée (Fourfold, Classique / Jour, Pion, Score brut, Combo, Étage, ?, Son)
+ * - Rangée discrète de tampons Sceaux (affichée uniquement dès qu'un Sceau est actif)
+ * - Carte imprimée de choix de Sceau (1 parmi 2) aux changements d'étage
+ * - Modale Pions (Chevalier / Alchimiste / Artificier) et modale Règles
+ * - Jauges rectangulaires segmentées en crans physiques (PV dynamiques 8..10, Bouclier 10)
  */
 export class ScreensView {
   public readonly rootEl: HTMLDivElement;
   public readonly boardMountEl: HTMLDivElement;
 
+  private readonly callbacks: ScreensCallbacks;
+
   private readonly modeClassicBtn: HTMLButtonElement;
   private readonly modeDailyBtn: HTMLButtonElement;
   private readonly dailyDoneMark: HTMLSpanElement;
+  private readonly classBtn: HTMLButtonElement;
 
   private readonly scoreValueEl: HTMLSpanElement;
   private readonly comboValueEl: HTMLSpanElement;
   private readonly floorValueEl: HTMLSpanElement;
   private readonly metaLineEl: HTMLSpanElement;
+  private readonly sealsStripEl: HTMLDivElement;
 
   private readonly hpTextEl: HTMLSpanElement;
-  private readonly hpNotches: HTMLSpanElement[] = [];
+  private readonly hpSegsEl: HTMLDivElement;
+  private hpNotches: HTMLSpanElement[] = [];
+  private currentMaxHp = 10;
   private readonly hpBlockEl: HTMLDivElement;
   private readonly shieldTextEl: HTMLSpanElement;
   private readonly shieldNotches: HTMLSpanElement[] = [];
 
   private readonly muteBtn: HTMLButtonElement;
   private readonly rulesModalBackdrop: HTMLDivElement;
+  private readonly classesModalBackdrop: HTMLDivElement;
+  private readonly classesListEl: HTMLDivElement;
+
+  private readonly sealOverlay: HTMLDivElement;
+  private readonly sealChoicesWrap: HTMLDivElement;
+  private readonly sealFloorLabel: HTMLParagraphElement;
 
   private readonly gameOverOverlay: HTMLDivElement;
   private readonly goNoteEl: HTMLParagraphElement;
@@ -66,15 +87,19 @@ export class ScreensView {
   private readonly shareBtn: HTMLButtonElement;
 
   private rulesOpen = false;
+  private classesOpen = false;
   private shareResetTimer: number | null = null;
   private lastCombo = 1;
+  private renderedSealsKey = '';
+  private renderedPendingSealKey = '';
 
   constructor(container: HTMLElement, callbacks: ScreensCallbacks) {
+    this.callbacks = callbacks;
     this.rootEl = document.createElement('div');
     this.rootEl.className = 'app-shell';
 
     // -------------------------------------------------------------------------
-    // 1. BARRE SUPÉRIEURE FINE INTÉGRÉE (Zéro carte HUD flottante)
+    // 1. BARRE SUPÉRIEURE FINE INTÉGRÉE
     // -------------------------------------------------------------------------
     const header = document.createElement('header');
     header.className = 'hud-header';
@@ -82,7 +107,6 @@ export class ScreensView {
     const topStrip = document.createElement('div');
     topStrip.className = 'top-strip';
 
-    // Bloc gauche : Titre éditorial Serif + sélecteur discret Classique / Jour
     const leftCluster = document.createElement('div');
     leftCluster.className = 'brand-cluster';
 
@@ -125,10 +149,27 @@ export class ScreensView {
       callbacks.onSelectMode('daily'),
     );
 
-    modeSwitch.append(this.modeClassicBtn, slashSep, this.modeDailyBtn);
+    const sep2 = document.createElement('span');
+    sep2.className = 'mode-sep';
+    sep2.setAttribute('aria-hidden', 'true');
+    sep2.textContent = '·';
+
+    this.classBtn = document.createElement('button');
+    this.classBtn.type = 'button';
+    this.classBtn.id = 'btn-open-classes';
+    this.classBtn.className = 'mode-link class-link';
+    this.classBtn.textContent = 'Chevalier';
+    this.classBtn.addEventListener('click', () => this.openClasses());
+
+    modeSwitch.append(
+      this.modeClassicBtn,
+      slashSep,
+      this.modeDailyBtn,
+      sep2,
+      this.classBtn,
+    );
     leftCluster.append(title, modeSwitch);
 
-    // Bloc droit : Score brut en gros chiffres + Combo + Étage + outils minimalistes
     const rightCluster = document.createElement('div');
     rightCluster.className = 'score-cluster';
 
@@ -192,10 +233,15 @@ export class ScreensView {
 
     rightCluster.append(scoreRow, toolsRow);
     topStrip.append(leftCluster, rightCluster);
-    header.appendChild(topStrip);
+
+    this.sealsStripEl = document.createElement('div');
+    this.sealsStripEl.id = 'hud-seals-strip';
+    this.sealsStripEl.className = 'seals-strip is-hidden';
+
+    header.append(topStrip, this.sealsStripEl);
 
     // -------------------------------------------------------------------------
-    // 2. ZONE CENTRALE : PLATEAU 4x4 & CARTE IMPRIMÉE GAME OVER
+    // 2. ZONE CENTRALE : PLATEAU 4x4, CHOIX DE SCEAU & CARTE GAME OVER
     // -------------------------------------------------------------------------
     const mainArea = document.createElement('main');
     mainArea.className = 'arena-area';
@@ -203,6 +249,30 @@ export class ScreensView {
     this.boardMountEl = document.createElement('div');
     this.boardMountEl.className = 'board-mount';
 
+    // Overlay choix de Sceau (1 parmi 2 entre les étages)
+    this.sealOverlay = document.createElement('div');
+    this.sealOverlay.id = 'seal-overlay';
+    this.sealOverlay.className = 'gameover-overlay is-hidden';
+    this.sealOverlay.dataset['uiInteractive'] = 'true';
+
+    const sealCard = document.createElement('div');
+    sealCard.className = 'seal-draft-card';
+
+    const sealTitle = document.createElement('h2');
+    sealTitle.className = 'seal-draft-title';
+    sealTitle.textContent = 'Choisissez un Sceau';
+
+    this.sealFloorLabel = document.createElement('p');
+    this.sealFloorLabel.className = 'gameover-note';
+    this.sealFloorLabel.textContent = 'Étage 2 atteint';
+
+    this.sealChoicesWrap = document.createElement('div');
+    this.sealChoicesWrap.className = 'seal-choices-grid';
+
+    sealCard.append(sealTitle, this.sealFloorLabel, this.sealChoicesWrap);
+    this.sealOverlay.appendChild(sealCard);
+
+    // Overlay Game Over imprimé
     this.gameOverOverlay = document.createElement('div');
     this.gameOverOverlay.id = 'gameover-overlay';
     this.gameOverOverlay.className = 'gameover-overlay is-hidden';
@@ -275,16 +345,15 @@ export class ScreensView {
     printedCard.append(stamp, this.goNoteEl, goStats, goActions);
     this.gameOverOverlay.appendChild(printedCard);
 
-    this.boardMountEl.appendChild(this.gameOverOverlay);
+    this.boardMountEl.append(this.sealOverlay, this.gameOverOverlay);
     mainArea.appendChild(this.boardMountEl);
 
     // -------------------------------------------------------------------------
-    // 3. ZONE INFÉRIEURE : DEUX JAUGES SEGMENTÉES EN 10 CRANS PHYSIQUES
+    // 3. ZONE INFÉRIEURE : DEUX JAUGES SEGMENTÉES EN CRANS PHYSIQUES
     // -------------------------------------------------------------------------
     const footer = document.createElement('footer');
     footer.className = 'vitals-footer';
 
-    // Jauge PV (10 crans)
     this.hpBlockEl = document.createElement('div');
     this.hpBlockEl.className = 'gauge-block gauge-hp';
 
@@ -299,18 +368,12 @@ export class ScreensView {
     this.hpTextEl.textContent = '10/10';
     hpHead.append(hpName, this.hpTextEl);
 
-    const hpSegs = document.createElement('div');
-    hpSegs.className = 'gauge-segments';
-    hpSegs.setAttribute('aria-hidden', 'true');
-    for (let i = 0; i < HERO_MAX_HP; i++) {
-      const notch = document.createElement('span');
-      notch.className = 'gauge-notch is-filled';
-      this.hpNotches.push(notch);
-      hpSegs.appendChild(notch);
-    }
-    this.hpBlockEl.append(hpHead, hpSegs);
+    this.hpSegsEl = document.createElement('div');
+    this.hpSegsEl.className = 'gauge-segments';
+    this.hpSegsEl.setAttribute('aria-hidden', 'true');
+    this.rebuildHpNotches(10);
+    this.hpBlockEl.append(hpHead, this.hpSegsEl);
 
-    // Jauge Bouclier (10 crans)
     const shieldBlock = document.createElement('div');
     shieldBlock.className = 'gauge-block gauge-shield';
 
@@ -339,12 +402,34 @@ export class ScreensView {
     footer.append(this.hpBlockEl, shieldBlock);
 
     // -------------------------------------------------------------------------
-    // 4. FEUILLET IMPRIMÉ DES RÈGLES (4 lignes visuelles)
+    // 4. MODALES IMPRIMÉES (Règles & Pions)
     // -------------------------------------------------------------------------
     this.rulesModalBackdrop = this.buildRulesModal();
+    const classesModal = this.buildClassesModal();
+    this.classesModalBackdrop = classesModal.backdrop;
+    this.classesListEl = classesModal.listEl;
 
-    this.rootEl.append(header, mainArea, footer, this.rulesModalBackdrop);
+    this.rootEl.append(
+      header,
+      mainArea,
+      footer,
+      this.rulesModalBackdrop,
+      this.classesModalBackdrop,
+    );
     container.appendChild(this.rootEl);
+  }
+
+  private rebuildHpNotches(maxHp: number): void {
+    this.currentMaxHp = maxHp;
+    this.hpNotches = [];
+    this.hpSegsEl.replaceChildren();
+    this.hpSegsEl.style.gridTemplateColumns = `repeat(${maxHp}, 1fr)`;
+    for (let i = 0; i < maxHp; i++) {
+      const notch = document.createElement('span');
+      notch.className = 'gauge-notch is-filled';
+      this.hpNotches.push(notch);
+      this.hpSegsEl.appendChild(notch);
+    }
   }
 
   private buildRulesModal(): HTMLDivElement {
@@ -390,28 +475,28 @@ export class ScreensView {
       readonly desc: string;
     }[] = [
       {
-        iconHtml: Icons.hero(),
+        iconHtml: Icons.hero('knight'),
         toneClass: 'rule-stamp-hero',
-        heading: 'Glissez d’une case',
-        desc: 'Déplacez le pion noir (swipe ou tap adjacent) : toute la traîne derrière lui coulisse et génère une nouvelle dalle.',
+        heading: 'Glissez ou permutez',
+        desc: 'Déplacez le pion noir d’1 case. Quand sa barre dorée est pleine, tapez sur le Héros pour permuter sans combat.',
       },
       {
-        iconHtml: Icons.shield(),
-        toneClass: 'rule-stamp-shield',
-        heading: 'Bouclier, Vie & Combo ×5',
-        desc: 'Le Bouclier encaisse avant vos PV. Enchaînez monstres parés, or et bombes sans blessure pour monter jusqu’à ×5.',
+        iconHtml: Icons.monster('guardian'),
+        toneClass: 'rule-stamp-guardian',
+        heading: 'Gardiens & Sceaux',
+        desc: 'Choisissez 1 Sceau passif à chaque étage. Aux étages pairs, vaincre le Gardien couronné recharge +3 Bouclier.',
       },
       {
-        iconHtml: Icons.trap(true),
-        toneClass: 'rule-stamp-trap',
-        heading: 'Pièges à rythme',
-        desc: 'Les pics alternent chaque tour : actifs ils blessent et cassent le combo ; rétractés ils offrent +25 pts.',
+        iconHtml: Icons.chest(false),
+        toneClass: 'rule-stamp-chest',
+        heading: 'Coffres & Autels',
+        desc: 'Étage 2+ : Coffres scellés (trésor ou Mimic, observez la serrure). Étage 3+ : l’Autel sacrifie 2 PV pour changer la ligne en Or.',
       },
       {
         iconHtml: Icons.bomb(),
         toneClass: 'rule-stamp-bomb',
-        heading: 'Bombe en croix',
-        desc: 'Détonne sur les 4 cases adjacentes et transforme monstres et pièges touchés en or de même valeur.',
+        heading: 'Bombes & Pièges',
+        desc: 'La Bombe transmute monstres et pièges en Or. Les pics alternent chaque tour (+25 pts une fois rétractés).',
       },
     ];
 
@@ -447,11 +532,62 @@ export class ScreensView {
     return backdrop;
   }
 
-  public isRulesOpen(): boolean {
-    return this.rulesOpen;
+  private buildClassesModal(): {
+    readonly backdrop: HTMLDivElement;
+    readonly listEl: HTMLDivElement;
+  } {
+    const backdrop = document.createElement('div');
+    backdrop.id = 'classes-modal';
+    backdrop.className = 'modal-backdrop is-hidden';
+    backdrop.dataset['uiInteractive'] = 'true';
+    backdrop.addEventListener('click', (e) => {
+      if (e.target === backdrop) {
+        this.closeClasses();
+      }
+    });
+
+    const sheet = document.createElement('div');
+    sheet.className = 'modal-sheet';
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-modal', 'true');
+    sheet.setAttribute('aria-labelledby', 'classes-modal-title');
+
+    const head = document.createElement('div');
+    head.className = 'modal-head';
+    const title = document.createElement('h2');
+    title.id = 'classes-modal-title';
+    title.className = 'modal-title';
+    title.textContent = 'Pions du Donjon';
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.id = 'btn-close-classes';
+    closeBtn.className = 'ink-tool-btn';
+    closeBtn.setAttribute('aria-label', 'Fermer les pions');
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', () => this.closeClasses());
+    head.append(title, closeBtn);
+
+    const listEl = document.createElement('div');
+    listEl.className = 'classes-list';
+
+    sheet.append(head, listEl);
+    backdrop.appendChild(sheet);
+    return { backdrop, listEl };
+  }
+
+  public isAnyModalOpen(): boolean {
+    return this.rulesOpen || this.classesOpen;
+  }
+
+  public closeAllModals(): void {
+    this.closeRules();
+    this.closeClasses();
   }
 
   public openRules(): void {
+    this.classesOpen = false;
+    this.classesModalBackdrop.classList.add('is-hidden');
     this.rulesOpen = true;
     this.rulesModalBackdrop.classList.remove('is-hidden');
   }
@@ -459,6 +595,18 @@ export class ScreensView {
   public closeRules(): void {
     this.rulesOpen = false;
     this.rulesModalBackdrop.classList.add('is-hidden');
+  }
+
+  public openClasses(): void {
+    this.rulesOpen = false;
+    this.rulesModalBackdrop.classList.add('is-hidden');
+    this.classesOpen = true;
+    this.classesModalBackdrop.classList.remove('is-hidden');
+  }
+
+  public closeClasses(): void {
+    this.classesOpen = false;
+    this.classesModalBackdrop.classList.add('is-hidden');
   }
 
   private flashShareCopied(): void {
@@ -472,7 +620,106 @@ export class ScreensView {
     }, 1800);
   }
 
-  /** Synchronise le HUD minimaliste, les 20 crans vitaux et la carte Game Over */
+  private renderClassesList(
+    activeClass: HeroClassId,
+    unlockedClasses: readonly HeroClassId[],
+    isDailyMode: boolean,
+  ): void {
+    this.classesListEl.replaceChildren();
+    const order: readonly HeroClassId[] = ['knight', 'alchemist', 'artificer'];
+
+    for (const classId of order) {
+      const def = HERO_CLASS_CATALOG[classId];
+      const unlocked = unlockedClasses.includes(classId);
+      const selected = activeClass === classId;
+
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.id = `btn-class-${classId}`;
+      card.className = `class-option-card ${selected ? 'is-selected' : ''} ${unlocked ? '' : 'is-locked'}`;
+      card.disabled = !unlocked || isDailyMode;
+
+      const stamp = document.createElement('div');
+      stamp.className = 'rule-stamp rule-stamp-hero';
+      stamp.innerHTML = Icons.hero(classId);
+
+      const info = document.createElement('div');
+      info.className = 'class-option-info';
+      const titleRow = document.createElement('div');
+      titleRow.className = 'class-option-title';
+      const nameEl = document.createElement('strong');
+      nameEl.textContent = def.name;
+      const stateEl = document.createElement('span');
+      stateEl.className = 'class-option-status';
+      stateEl.textContent = selected
+        ? 'Actif'
+        : unlocked
+          ? isDailyMode
+            ? 'Classique'
+            : 'Choisir'
+          : 'Verrouillé';
+      titleRow.append(nameEl, stateEl);
+
+      const desc = document.createElement('p');
+      desc.textContent = unlocked ? def.perkSummary : def.unlockRule;
+
+      info.append(titleRow, desc);
+      card.append(stamp, info);
+
+      if (unlocked && !isDailyMode) {
+        card.addEventListener('click', () => {
+          this.callbacks.onSelectClass(classId);
+          this.closeClasses();
+        });
+      }
+
+      this.classesListEl.appendChild(card);
+    }
+  }
+
+  private renderSealDraftOverlay(state: GameState): void {
+    if (state.isGameOver || state.pendingSealChoices === null) {
+      this.sealOverlay.classList.add('is-hidden');
+      this.renderedPendingSealKey = '';
+      return;
+    }
+
+    this.sealOverlay.classList.remove('is-hidden');
+    const key = `${state.floor}:${state.pendingSealChoices.join(',')}`;
+    if (key === this.renderedPendingSealKey) {
+      return;
+    }
+    this.renderedPendingSealKey = key;
+
+    this.sealFloorLabel.textContent = `Étage ${state.floor} — Choisissez 1 Sceau`;
+    this.sealChoicesWrap.replaceChildren();
+
+    for (const sealId of state.pendingSealChoices) {
+      const def = SEAL_CATALOG[sealId];
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = `btn-seal-${sealId}`;
+      btn.className = 'seal-choice-btn';
+
+      const iconBox = document.createElement('div');
+      iconBox.className = 'seal-choice-icon';
+      iconBox.innerHTML = Icons.seal(sealId);
+
+      const title = document.createElement('strong');
+      title.className = 'seal-choice-name';
+      title.textContent = def.name;
+
+      const desc = document.createElement('span');
+      desc.className = 'seal-choice-desc';
+      desc.textContent = def.description;
+
+      btn.append(iconBox, title, desc);
+      btn.addEventListener('click', () => this.callbacks.onChooseSeal(sealId));
+      this.sealChoicesWrap.appendChild(btn);
+    }
+  }
+
+  /** Synchronise le HUD, les Sceaux actifs, la sélection de Sceau, les jauges et Game Over */
   public render(snapshot: HudSnapshot): void {
     const {
       state,
@@ -480,14 +727,14 @@ export class ScreensView {
       todaySeed,
       todayDailyRecord,
       isOfficialDailyAttempt,
+      unlockedClasses,
+      swapArmed,
       muted,
     } = snapshot;
 
-    // Son
     this.muteBtn.innerHTML = muted ? Icons.soundOff() : Icons.soundOn();
     this.muteBtn.classList.toggle('is-muted', muted);
 
-    // Sélecteur Classique / Jour
     const isDaily = state.mode === 'daily';
     this.modeClassicBtn.classList.toggle('is-active', !isDaily);
     this.modeClassicBtn.setAttribute('aria-selected', String(!isDaily));
@@ -497,7 +744,9 @@ export class ScreensView {
     const dailyDone = Boolean(todayDailyRecord?.completed);
     this.dailyDoneMark.textContent = dailyDone ? ' ✓' : '';
 
-    // Score brut, Combo & Étage
+    this.classBtn.textContent = HERO_CLASS_CATALOG[state.heroClass].name;
+    this.classBtn.classList.toggle('is-locked-daily', isDaily);
+
     this.scoreValueEl.textContent = formatNumberFr(state.score);
     this.floorValueEl.textContent = `Ét. ${state.floor}`;
 
@@ -515,19 +764,47 @@ export class ScreensView {
     }
     this.lastCombo = state.combo;
 
-    // Sous-ligne discrète (record ou statut du défi)
-    if (isDaily) {
-      if (todayDailyRecord?.completed && !isOfficialDailyAttempt) {
-        this.metaLineEl.textContent = `${todaySeed} · Entraînement (${formatNumberFr(todayDailyRecord.officialScore)})`;
-      } else {
-        this.metaLineEl.textContent = `Défi ${todaySeed}`;
-      }
+    if (swapArmed) {
+      this.metaLineEl.textContent = 'Choisissez une case à permuter';
+      this.metaLineEl.classList.add('is-swap-hint');
     } else {
-      const liveBest = Math.max(bestClassicScore, state.score);
-      this.metaLineEl.textContent = `Record ${formatNumberFr(liveBest)}`;
+      this.metaLineEl.classList.remove('is-swap-hint');
+      if (isDaily) {
+        if (todayDailyRecord?.completed && !isOfficialDailyAttempt) {
+          this.metaLineEl.textContent = `${todaySeed} · Entraînement (${formatNumberFr(todayDailyRecord.officialScore)})`;
+        } else {
+          this.metaLineEl.textContent = `Défi ${todaySeed}`;
+        }
+      } else {
+        const liveBest = Math.max(bestClassicScore, state.score);
+        this.metaLineEl.textContent = `Record ${formatNumberFr(liveBest)}`;
+      }
     }
 
-    // Crans physiques PV (10 segments)
+    // Tampons Sceaux actifs (affichés uniquement si au moins 1 Sceau est acquis)
+    const sealsKey = state.seals.join(',');
+    if (sealsKey !== this.renderedSealsKey) {
+      this.renderedSealsKey = sealsKey;
+      this.sealsStripEl.replaceChildren();
+      if (state.seals.length === 0) {
+        this.sealsStripEl.classList.add('is-hidden');
+      } else {
+        this.sealsStripEl.classList.remove('is-hidden');
+        for (const id of state.seals) {
+          const def = SEAL_CATALOG[id];
+          const item = document.createElement('span');
+          item.className = 'active-seal-tag';
+          item.title = def.description;
+          item.innerHTML = `<span class="seal-mini-svg">${Icons.seal(id)}</span><span>${def.shortTag}</span>`;
+          this.sealsStripEl.appendChild(item);
+        }
+      }
+    }
+
+    // Jauges crans physiques PV (adapté à maxHp de la classe : 8, 9 ou 10)
+    if (state.maxHp !== this.currentMaxHp) {
+      this.rebuildHpNotches(state.maxHp);
+    }
     this.hpTextEl.textContent = `${state.hp}/${state.maxHp}`;
     this.hpBlockEl.classList.toggle(
       'is-critical',
@@ -537,13 +814,18 @@ export class ScreensView {
       this.hpNotches[i]?.classList.toggle('is-filled', i < state.hp);
     }
 
-    // Crans physiques Bouclier (10 segments)
     this.shieldTextEl.textContent = `${state.shield}/${state.maxShield}`;
     for (let i = 0; i < this.shieldNotches.length; i++) {
       this.shieldNotches[i]?.classList.toggle('is-filled', i < state.shield);
     }
 
-    // Carte imprimée Game Over
+    // Modale Pions mise à jour
+    this.renderClassesList(state.heroClass, unlockedClasses, isDaily);
+
+    // Overlay choix de Sceau entre étages
+    this.renderSealDraftOverlay(state);
+
+    // Overlay Game Over
     if (state.isGameOver) {
       this.gameOverOverlay.classList.remove('is-hidden');
       this.goScoreEl.textContent = formatNumberFr(state.score);
@@ -557,7 +839,7 @@ export class ScreensView {
       } else if (snapshot.isNewBestClassic) {
         this.goNoteEl.textContent = 'Nouveau record personnel';
       } else {
-        this.goNoteEl.textContent = `Classique · Record ${formatNumberFr(bestClassicScore)} pts`;
+        this.goNoteEl.textContent = `${HERO_CLASS_CATALOG[state.heroClass].name} · Record ${formatNumberFr(bestClassicScore)} pts`;
       }
     } else {
       this.gameOverOverlay.classList.add('is-hidden');

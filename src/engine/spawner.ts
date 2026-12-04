@@ -1,16 +1,21 @@
 import type { DeterministicRng } from './prng';
-import type {
-  BoardGrid,
-  GridIndex,
-  GridPos,
-  GridRow,
-  HeroTile,
-  MonsterTile,
-  MonsterVariant,
-  PotionTile,
-  ShieldTile,
-  Tile,
-  TileKind,
+import {
+  ALL_SEAL_IDS,
+  type AltarTile,
+  type BoardGrid,
+  type ChestTile,
+  type GridIndex,
+  type GridPos,
+  type GridRow,
+  type HeroClassId,
+  type HeroTile,
+  type MonsterTile,
+  type MonsterVariant,
+  type PotionTile,
+  type SealId,
+  type ShieldTile,
+  type Tile,
+  type TileKind,
 } from './types';
 
 const CENTRAL_POSITIONS: readonly GridPos[] = [
@@ -19,6 +24,12 @@ const CENTRAL_POSITIONS: readonly GridPos[] = [
   { row: 2, col: 1 },
   { row: 2, col: 2 },
 ];
+
+export interface SpawnContext {
+  readonly seals?: readonly SealId[];
+  readonly heroClass?: HeroClassId;
+  readonly forceGuardian?: boolean;
+}
 
 /** Détermine la variante visuelle du monstre selon sa force exacte */
 export function getMonsterVariant(value: number): MonsterVariant {
@@ -40,9 +51,10 @@ export function rollMonsterValue(
   rng: DeterministicRng,
   floor: number,
   maxCap = 12,
+  greedBonus = 0,
 ): number {
   const floorBonus = Math.max(0, floor - 1) * 0.6;
-  const raw = 2 + rng.next() * 3 + floorBonus;
+  const raw = 2 + rng.next() * 3 + floorBonus + greedBonus;
   return clamp(Math.round(raw), 2, Math.min(12, maxCap));
 }
 
@@ -53,6 +65,39 @@ export function rollResourceValue(rng: DeterministicRng, floor: number): number 
   return clamp(Math.round(raw), 2, 6);
 }
 
+/** Crée le Gardien d'Étage (Mini-Boss) des étages pairs (2, 4, 6...) */
+export function createGuardianTile(floor: number, id: string): MonsterTile {
+  const tier = Math.max(1, Math.floor(floor / 2));
+  const value = clamp(7 + tier * 2, 9, 14);
+  return {
+    id,
+    kind: 'monster',
+    value,
+    variant: 'guardian',
+    isGuardian: true,
+  };
+}
+
+/** Tire 2 Sceaux distincts non encore possédés de façon déterministe */
+export function rollSealChoices(
+  rng: DeterministicRng,
+  ownedSeals: readonly SealId[],
+): readonly [SealId, SealId] | null {
+  const available = ALL_SEAL_IDS.filter((id) => !ownedSeals.includes(id));
+  if (available.length < 2) {
+    return null;
+  }
+  const pool = [...available];
+  const firstIdx = rng.nextInt(0, pool.length - 1);
+  const first = pool.splice(firstIdx, 1)[0];
+  const secondIdx = rng.nextInt(0, pool.length - 1);
+  const second = pool[secondIdx];
+  if (!first || !second) {
+    return null;
+  }
+  return [first, second];
+}
+
 /** Crée une tuile typée d'une catégorie donnée */
 export function createTileOfKind(
   rng: DeterministicRng,
@@ -60,10 +105,11 @@ export function createTileOfKind(
   floor: number,
   id: string,
   maxMonsterValue = 12,
+  greedBonus = 0,
 ): Tile {
   switch (kind) {
     case 'monster': {
-      const value = rollMonsterValue(rng, floor, maxMonsterValue);
+      const value = rollMonsterValue(rng, floor, maxMonsterValue, greedBonus);
       const tile: MonsterTile = {
         id,
         kind: 'monster',
@@ -107,6 +153,23 @@ export function createTileOfKind(
         kind: 'bomb',
         value: 0,
       };
+    case 'chest': {
+      const tile: ChestTile = {
+        id,
+        kind: 'chest',
+        value: clamp(rng.nextInt(4, 6) + Math.floor((floor - 2) * 0.4), 4, 8),
+        trapped: rng.next() < 0.45,
+      };
+      return tile;
+    }
+    case 'altar': {
+      const tile: AltarTile = {
+        id,
+        kind: 'altar',
+        value: 2,
+      };
+      return tile;
+    }
   }
 }
 
@@ -115,16 +178,26 @@ interface KindWeight {
   readonly weight: number;
 }
 
-function getFloorWeights(floor: number): readonly KindWeight[] {
+function getFloorWeights(
+  floor: number,
+  context?: SpawnContext,
+): readonly KindWeight[] {
   const extraDanger = Math.min(8, Math.max(0, floor - 1));
   const monsterWeight = 38 + extraDanger;
   const trapWeight = Math.min(13, 9 + Math.floor((floor - 1) * 0.5));
   const goldWeight = 18;
   const potionWeight = 15;
   const shieldWeight = 15;
-  const bombWeight = 5;
 
-  return [
+  let bombWeight = 5;
+  if (context?.seals?.includes('sapper')) {
+    bombWeight += 4;
+  }
+  if (context?.heroClass === 'artificer') {
+    bombWeight += 3;
+  }
+
+  const weights: KindWeight[] = [
     { kind: 'monster', weight: monsterWeight },
     { kind: 'gold', weight: goldWeight },
     { kind: 'potion', weight: potionWeight },
@@ -132,6 +205,16 @@ function getFloorWeights(floor: number): readonly KindWeight[] {
     { kind: 'trap', weight: trapWeight },
     { kind: 'bomb', weight: bombWeight },
   ];
+
+  // Tuiles débloquées en profondeur : Coffre (Étage 2+), Autel de Sang (Étage 3+)
+  if (floor >= 2) {
+    weights.push({ kind: 'chest', weight: 6 });
+  }
+  if (floor >= 3) {
+    weights.push({ kind: 'altar', weight: 4 });
+  }
+
+  return weights;
 }
 
 function pickWeightedKind(
@@ -173,7 +256,8 @@ export function isPityConditionMet(
 
 /**
  * Génère la prochaine tuile à l'étage courant.
- * Si `pityActive` est vrai, exactement 65 % de chance de générer une Potion ou un Bouclier.
+ * - Si `forceGuardian` est actif (étage pair), génère le Gardien d'Étage.
+ * - Si `pityActive` est vrai, exactement 65 % de chance de générer une Potion ou un Bouclier.
  */
 export function spawnNextTile(
   rng: DeterministicRng,
@@ -181,22 +265,35 @@ export function spawnNextTile(
   id: string,
   pityActive: boolean,
   maxMonsterValue = 12,
+  context?: SpawnContext,
 ): Tile {
+  if (context?.forceGuardian) {
+    return createGuardianTile(floor, id);
+  }
+
+  const greedBonus = context?.seals?.includes('greed') ? 1 : 0;
+
   if (pityActive) {
     if (rng.next() < 0.65) {
       const recoveryKind = rng.next() < 0.5 ? 'potion' : 'shield';
-      return createTileOfKind(rng, recoveryKind, floor, id, maxMonsterValue);
+      return createTileOfKind(
+        rng,
+        recoveryKind,
+        floor,
+        id,
+        maxMonsterValue,
+        greedBonus,
+      );
     }
-    // Branche 35 % restante : exclut potion/bouclier pour respecter exactement 65 % au total
-    const nonRecoveryWeights = getFloorWeights(floor).filter(
+    const nonRecoveryWeights = getFloorWeights(floor, context).filter(
       (entry) => entry.kind !== 'potion' && entry.kind !== 'shield',
     );
     const kind = pickWeightedKind(rng, nonRecoveryWeights);
-    return createTileOfKind(rng, kind, floor, id, maxMonsterValue);
+    return createTileOfKind(rng, kind, floor, id, maxMonsterValue, greedBonus);
   }
 
-  const kind = pickWeightedKind(rng, getFloorWeights(floor));
-  return createTileOfKind(rng, kind, floor, id, maxMonsterValue);
+  const kind = pickWeightedKind(rng, getFloorWeights(floor, context));
+  return createTileOfKind(rng, kind, floor, id, maxMonsterValue, greedBonus);
 }
 
 function isAroundHero(pos: GridPos, heroPos: GridPos): boolean {
@@ -220,6 +317,7 @@ export interface InitialSpawnResult {
 export function spawnInitialBoard(
   rng: DeterministicRng,
   startSeq = 1,
+  heroClass: HeroClassId = 'knight',
 ): InitialSpawnResult {
   const heroPos = rng.pick(CENTRAL_POSITIONS);
   let seq = startSeq;
@@ -242,7 +340,9 @@ export function spawnInitialBoard(
         const idx = flatCells.length;
         nonHeroIndices.push(idx);
         const cap = isAroundHero({ row, col }, heroPos) ? 4 : 12;
-        const tile = spawnNextTile(rng, 1, `t-${seq++}`, false, cap);
+        const tile = spawnNextTile(rng, 1, `t-${seq++}`, false, cap, {
+          heroClass,
+        });
         flatCells.push(tile);
       }
     }

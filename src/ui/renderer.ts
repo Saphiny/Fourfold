@@ -5,6 +5,7 @@ import {
   type GameState,
   type GridIndex,
   type GridPos,
+  type HeroClassId,
   type MoveResult,
   type Tile,
 } from '../engine/types';
@@ -15,6 +16,8 @@ interface TileDomEntry {
   readonly card: HTMLDivElement;
   readonly iconWrap: HTMLDivElement;
   readonly badgeEl: HTMLSpanElement;
+  readonly chargeTrackEl: HTMLDivElement | null;
+  readonly chargeFillEl: HTMLDivElement | null;
   tile: Tile;
   row: GridIndex;
   col: GridIndex;
@@ -33,6 +36,7 @@ function getTileVariantClass(tile: Tile): string {
     case 'hero':
       return 'tile-hero';
     case 'monster':
+      if (tile.variant === 'guardian') return 'tile-monster tile-monster-guardian';
       if (tile.variant === 'slime') return 'tile-monster tile-monster-t1';
       if (tile.variant === 'skeleton') return 'tile-monster tile-monster-t2';
       return 'tile-monster tile-monster-t3';
@@ -46,12 +50,22 @@ function getTileVariantClass(tile: Tile): string {
       return tile.active ? 'tile-trap tile-trap-active' : 'tile-trap tile-trap-idle';
     case 'bomb':
       return 'tile-bomb';
+    case 'chest':
+      return tile.trapped ? 'tile-chest tile-chest-trapped' : 'tile-chest';
+    case 'altar':
+      return 'tile-altar';
   }
 }
 
 function getTileBadgeText(tile: Tile): string {
   if (tile.kind === 'hero' || tile.kind === 'bomb') {
     return '';
+  }
+  if (tile.kind === 'chest') {
+    return '?';
+  }
+  if (tile.kind === 'altar') {
+    return `-${tile.value}`;
   }
   return String(tile.value);
 }
@@ -63,11 +77,13 @@ function getTileAriaLabel(tile: Tile, row: number, col: number): string {
       return `Héros (${pos})`;
     case 'monster': {
       const label =
-        tile.variant === 'slime'
-          ? 'Slime'
-          : tile.variant === 'skeleton'
-            ? 'Squelette'
-            : 'Gargouille';
+        tile.variant === 'guardian'
+          ? 'Gardien'
+          : tile.variant === 'slime'
+            ? 'Slime'
+            : tile.variant === 'skeleton'
+              ? 'Squelette'
+              : 'Gargouille';
       return `${label} force ${tile.value} (${pos})`;
     }
     case 'potion':
@@ -81,7 +97,11 @@ function getTileAriaLabel(tile: Tile, row: number, col: number): string {
         ? `Piège actif dégâts ${tile.value} (${pos})`
         : `Piège désarmé (${pos})`;
     case 'bomb':
-      return `Bombe explosive en croix (${pos})`;
+      return `Bombe explosive (${pos})`;
+    case 'chest':
+      return `Coffre scellé (${pos})`;
+    case 'altar':
+      return `Autel de Sang -${tile.value} PV (${pos})`;
   }
 }
 
@@ -92,7 +112,7 @@ function isOrthogonalNeighbor(a: GridPos, b: GridPos): boolean {
 /**
  * Moteur de rendu DOM/SVG de la grille 4x4 accéléré GPU (translate3d).
  * Esthétique physique gravée : chaque tuile porte uniquement sa silhouette pleine
- * et sa valeur en gras (en bas à droite), avec enfoncement tactile du Héros.
+ * et sa valeur en gras (en bas à droite), avec jauge de charge intégrée au Héros.
  */
 export class BoardRenderer {
   private readonly boardFrame: HTMLDivElement;
@@ -102,6 +122,8 @@ export class BoardRenderer {
   private readonly tileMap = new Map<string, TileDomEntry>();
   private shakeTimer: number | null = null;
   private heroPressTimer: number | null = null;
+  private swapArmed = false;
+  private currentHeroClass: HeroClassId = 'knight';
 
   constructor(mountContainer: HTMLElement) {
     this.boardFrame = document.createElement('div');
@@ -142,7 +164,16 @@ export class BoardRenderer {
     heroEntry.card.classList.toggle('is-pressed', pressed);
   }
 
-  /** Déclenche une brève impulsion tactile d'enfoncement au moment du glissement */
+  /** Active ou désactive le surlignage visuel du Mode Permutation */
+  public setSwapArmed(armed: boolean): void {
+    this.swapArmed = armed;
+    this.boardFrame.classList.toggle('is-swap-armed', armed);
+    const heroEntry = this.tileMap.get('hero');
+    if (heroEntry) {
+      heroEntry.card.classList.toggle('is-swap-armed', armed);
+    }
+  }
+
   private pulseHeroPress(): void {
     const heroEntry = this.tileMap.get('hero');
     if (!heroEntry) return;
@@ -161,7 +192,8 @@ export class BoardRenderer {
     this.tileMap.clear();
     this.tilesLayer.replaceChildren();
     this.fxLayer.replaceChildren();
-
+    this.currentHeroClass = state.heroClass;
+    this.setSwapArmed(false);
     this.syncDangerState(state);
 
     for (let r = 0; r < GRID_SIZE; r++) {
@@ -173,7 +205,7 @@ export class BoardRenderer {
           tile,
           row,
           col,
-          state.heroPos,
+          state,
           'initial',
         );
         this.tileMap.set(tile.id, entry);
@@ -182,7 +214,7 @@ export class BoardRenderer {
     }
   }
 
-  /** Applique visuellement le résultat d'un coup (enfoncement, glissement, pop, flottants, shake) */
+  /** Applique visuellement le résultat d'un coup ou d'une permutation */
   public applyMoveResult(result: MoveResult): void {
     if (!result.valid) {
       this.setHeroPressed(false);
@@ -191,6 +223,7 @@ export class BoardRenderer {
     }
 
     const { state } = result;
+    this.currentHeroClass = state.heroClass;
     this.syncDangerState(state);
 
     const nextById = new Map<
@@ -207,7 +240,7 @@ export class BoardRenderer {
       }
     }
 
-    // 1. Tuiles consommées ou détruites par bombe
+    // 1. Tuiles consommées ou détruites
     for (const [id, entry] of this.tileMap.entries()) {
       if (!nextById.has(id)) {
         this.tileMap.delete(id);
@@ -219,11 +252,11 @@ export class BoardRenderer {
       }
     }
 
-    // 2. Glissement des tuiles existantes + apparition des nouvelles tuiles
+    // 2. Glissement / permutation des tuiles existantes + apparition des nouvelles
     for (const [id, item] of nextById.entries()) {
       const existing = this.tileMap.get(id);
       if (existing) {
-        this.updateExistingTile(existing, item.tile, item.row, item.col, state.heroPos);
+        this.updateExistingTile(existing, item.tile, item.row, item.col, state);
       } else {
         const mode =
           item.tile.kind === 'gold' && item.tile.fromBomb
@@ -233,7 +266,7 @@ export class BoardRenderer {
           item.tile,
           item.row,
           item.col,
-          state.heroPos,
+          state,
           mode,
         );
         this.tileMap.set(id, created);
@@ -244,7 +277,6 @@ export class BoardRenderer {
       }
     }
 
-    // Impulsion tactile d'enfoncement du Héros pendant son glissement
     this.pulseHeroPress();
 
     // 3. État visuel de défaite sur le Héros
@@ -256,14 +288,18 @@ export class BoardRenderer {
     }
 
     // 4. Onde en croix sur explosion de Bombe
-    if (result.resolvedTile?.kind === 'bomb' && result.targetPos !== null) {
+    if (
+      !result.isSwap &&
+      result.resolvedTile?.kind === 'bomb' &&
+      result.targetPos !== null
+    ) {
       this.spawnBombCrossEffect(result.targetPos);
     }
 
     // 5. Textes flottants imprimés
     this.spawnFloatingTexts(result.floatingTexts);
 
-    // 6. Screen-shake (180ms) sur perte de PV ou Bombe
+    // 6. Screen-shake (180ms) sur perte de PV, Bombe ou Autel
     if (result.triggeredScreenShake) {
       this.triggerScreenShake();
     }
@@ -273,7 +309,7 @@ export class BoardRenderer {
     tile: Tile,
     row: GridIndex,
     col: GridIndex,
-    heroPos: GridPos,
+    state: GameState,
     appearMode: 'initial' | 'spawn' | 'transmuted',
   ): TileDomEntry {
     const mover = document.createElement('div');
@@ -289,26 +325,47 @@ export class BoardRenderer {
 
     const card = document.createElement('div');
     const adjClass =
-      tile.kind !== 'hero' && isOrthogonalNeighbor({ row, col }, heroPos)
+      tile.kind !== 'hero' && isOrthogonalNeighbor({ row, col }, state.heroPos)
         ? ' is-adjacent'
         : '';
     const animClass =
       appearMode === 'transmuted'
         ? ' is-transmuted'
         : ' is-spawning';
-    card.className = `tile-card ${getTileVariantClass(tile)}${adjClass}${animClass}`;
+    const chargeReadyClass =
+      tile.kind === 'hero' && state.heroCharge >= state.maxHeroCharge
+        ? ' is-charge-ready'
+        : '';
+    card.className = `tile-card ${getTileVariantClass(tile)}${adjClass}${animClass}${chargeReadyClass}`;
     card.setAttribute('role', 'img');
     card.setAttribute('aria-label', getTileAriaLabel(tile, row, col));
 
     const iconWrap = document.createElement('div');
     iconWrap.className = 'tile-icon-wrap';
-    iconWrap.innerHTML = Icons.forTile(tile);
+    iconWrap.innerHTML = Icons.forTile(tile, this.currentHeroClass);
 
     const badgeEl = document.createElement('span');
     badgeEl.className = 'tile-value-badge';
     badgeEl.textContent = getTileBadgeText(tile);
 
-    card.append(iconWrap, badgeEl);
+    let chargeTrackEl: HTMLDivElement | null = null;
+    let chargeFillEl: HTMLDivElement | null = null;
+    if (tile.kind === 'hero') {
+      chargeTrackEl = document.createElement('div');
+      chargeTrackEl.className = 'hero-charge-track';
+      chargeFillEl = document.createElement('div');
+      chargeFillEl.className = 'hero-charge-fill';
+      const pct = Math.min(
+        100,
+        Math.round((state.heroCharge / state.maxHeroCharge) * 100),
+      );
+      chargeFillEl.style.width = `${pct}%`;
+      chargeTrackEl.appendChild(chargeFillEl);
+      card.append(iconWrap, badgeEl, chargeTrackEl);
+    } else {
+      card.append(iconWrap, badgeEl);
+    }
+
     mover.appendChild(card);
 
     return {
@@ -316,6 +373,8 @@ export class BoardRenderer {
       card,
       iconWrap,
       badgeEl,
+      chargeTrackEl,
+      chargeFillEl,
       tile,
       row,
       col,
@@ -327,7 +386,7 @@ export class BoardRenderer {
     nextTile: Tile,
     nextRow: GridIndex,
     nextCol: GridIndex,
-    heroPos: GridPos,
+    state: GameState,
   ): void {
     const prevTile = entry.tile;
     entry.mover.style.transition = '';
@@ -345,21 +404,35 @@ export class BoardRenderer {
       prevTile.value !== nextTile.value ||
       changedTrapState
     ) {
-      entry.iconWrap.innerHTML = Icons.forTile(nextTile);
+      entry.iconWrap.innerHTML = Icons.forTile(nextTile, this.currentHeroClass);
       entry.badgeEl.textContent = getTileBadgeText(nextTile);
+    }
+
+    if (nextTile.kind === 'hero' && entry.chargeFillEl) {
+      const pct = Math.min(
+        100,
+        Math.round((state.heroCharge / state.maxHeroCharge) * 100),
+      );
+      entry.chargeFillEl.style.width = `${pct}%`;
     }
 
     const adjClass =
       nextTile.kind !== 'hero' &&
-      isOrthogonalNeighbor({ row: nextRow, col: nextCol }, heroPos)
+      isOrthogonalNeighbor({ row: nextRow, col: nextCol }, state.heroPos)
         ? ' is-adjacent'
         : '';
     const flipPulse = changedTrapState ? ' is-trap-flipped' : '';
     const preservePressed = entry.card.classList.contains('is-pressed')
       ? ' is-pressed'
       : '';
+    const chargeReadyClass =
+      nextTile.kind === 'hero' && state.heroCharge >= state.maxHeroCharge
+        ? ' is-charge-ready'
+        : '';
+    const armedClass =
+      nextTile.kind === 'hero' && this.swapArmed ? ' is-swap-armed' : '';
 
-    entry.card.className = `tile-card ${getTileVariantClass(nextTile)}${adjClass}${flipPulse}${preservePressed}`;
+    entry.card.className = `tile-card ${getTileVariantClass(nextTile)}${adjClass}${flipPulse}${preservePressed}${chargeReadyClass}${armedClass}`;
     entry.card.setAttribute(
       'aria-label',
       getTileAriaLabel(nextTile, nextRow, nextCol),
@@ -437,7 +510,7 @@ export class BoardRenderer {
 
       window.setTimeout(() => {
         anchor.remove();
-      }, 700);
+      }, 720);
     }
   }
 }

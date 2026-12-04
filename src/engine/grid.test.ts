@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  applyHeroSwap,
   applyMove,
+  chooseSeal,
   computeFloor,
   createInitialGameState,
   formatShareSummary,
@@ -560,3 +562,228 @@ describe('Fourfold Engine — Défi du Jour, Courbe d’étage, Pity System & In
     }
   });
 });
+
+describe('Fourfold Engine — Sceaux, Gardien, Permutation, Coffre, Autel & Classes', () => {
+  it('propose 2 Sceaux distincts au passage à l’étage 2, bloque les coups en attente, puis applique le Sceau choisi', () => {
+    const grid = createUniformGoldGrid({ row: 1, col: 1 });
+    const state = makeCustomState(grid, { row: 1, col: 1 }, { turn: 14, floor: 1 });
+
+    const res = applyMove(state, 'right');
+    expect(res.valid).toBe(true);
+    expect(res.state.floor).toBe(2);
+    expect(res.state.pendingSealChoices).not.toBeNull();
+    expect(res.state.pendingSealChoices).toHaveLength(2);
+    expect(res.state.pendingSealChoices![0]).not.toBe(res.state.pendingSealChoices![1]);
+
+    // Un coup pendant la sélection de Sceau est bloqué
+    const blocked = applyMove(res.state, 'left');
+    expect(blocked.valid).toBe(false);
+
+    // Choisir le premier Sceau débloque la partie
+    const chosenId = res.state.pendingSealChoices![0];
+    const afterSeal = chooseSeal(res.state, chosenId);
+    expect(afterSeal.pendingSealChoices).toBeNull();
+    expect(afterSeal.seals).toEqual([chosenId]);
+
+    const resumed = applyMove(afterSeal, 'left');
+    expect(resumed.valid).toBe(true);
+  });
+
+  it('applique les effets des Sceaux (Forge, Épines, Sapeur 3x3, Avarice, Survie, Sang)', () => {
+    // Forge (+1 bouclier si monstre vaincu sans perte PV)
+    const gForge = createUniformGoldGrid({ row: 1, col: 1 });
+    gForge[1][2] = monster('m-forge', 3);
+    const sForge = makeCustomState(gForge, { row: 1, col: 1 }, {
+      shield: 4,
+      seals: ['forge'],
+    });
+    const rForge = applyMove(sForge, 'right');
+    expect(rForge.state.shield).toBe(2); // 4 - 3 + 1 Forge = 2
+
+    // Épines (+1 PV sur piège désarmé)
+    const gThorns = createUniformGoldGrid({ row: 1, col: 1 });
+    gThorns[1][2] = trap('tr-thorns', 4, false);
+    const sThorns = makeCustomState(gThorns, { row: 1, col: 1 }, {
+      hp: 6,
+      seals: ['thorns'],
+    });
+    const rThorns = applyMove(sThorns, 'right');
+    expect(rThorns.state.hp).toBe(7);
+
+    // Sapeur (explosion bombe étendue aux diagonales 3x3)
+    const gSapper = createUniformGoldGrid({ row: 1, col: 1 });
+    gSapper[1][2] = bomb('b-sapper');
+    gSapper[0][3] = monster('m-diag', 6); // Diagonale !
+    const sSapper = makeCustomState(gSapper, { row: 1, col: 1 }, {
+      seals: ['sapper'],
+    });
+    const rSapper = applyMove(sSapper, 'right');
+    expect(rSapper.state.grid[0][3]).toMatchObject({ kind: 'gold', value: 6, fromBomb: true });
+
+    // Avarice (+50% score sur Or)
+    const gGreed = createUniformGoldGrid({ row: 1, col: 1 });
+    gGreed[1][2] = gold('g-greed', 4); // base 4 * 15 = 60 => +50% = 90
+    const sGreed = makeCustomState(gGreed, { row: 1, col: 1 }, {
+      seals: ['greed'],
+    });
+    const rGreed = applyMove(sGreed, 'right');
+    expect(rGreed.scoreDelta).toBe(90);
+
+    // Survie (grâce combo = 3 tours)
+    const gGrace = createUniformGoldGrid({ row: 1, col: 1 });
+    gGrace[1][2] = gold('g-grace', 2);
+    const rGrace = applyMove(
+      makeCustomState(gGrace, { row: 1, col: 1 }, { seals: ['grace'] }),
+      'right',
+    );
+    expect(rGrace.state.comboGrace).toBe(3);
+
+    // Sang (+2 PV à la montée d'étage)
+    const gVamp = createUniformGoldGrid({ row: 1, col: 1 });
+    const rVamp = applyMove(
+      makeCustomState(gVamp, { row: 1, col: 1 }, {
+        hp: 5,
+        turn: 14,
+        floor: 1,
+        seals: ['vampiric', 'forge', 'grace'],
+      }),
+      'right',
+    );
+    expect(rVamp.state.hp).toBe(7);
+  });
+
+  it('fait apparaître un Gardien aux étages pairs et octroie ses récompenses à sa défaite', () => {
+    const grid = createUniformGoldGrid({ row: 1, col: 1 });
+    const state = makeCustomState(grid, { row: 1, col: 1 }, { turn: 14, floor: 1 });
+    const resSpawn = applyMove(state, 'right');
+    expect(resSpawn.state.floor).toBe(2);
+    expect(resSpawn.spawnedTile).toMatchObject({
+      kind: 'monster',
+      variant: 'guardian',
+      isGuardian: true,
+    });
+
+    // Combat contre un Gardien : +25x score, +3 Bouclier et désarme tous les pièges actifs
+    const gKill = createUniformGoldGrid({ row: 1, col: 1 });
+    gKill[1][2] = {
+      id: 'boss-1',
+      kind: 'monster',
+      value: 9,
+      variant: 'guardian',
+      isGuardian: true,
+    };
+    gKill[3][3] = trap('tr-active', 5, false); // deviendrait actif en fin de tour sans la mort du Gardien
+    const sKill = makeCustomState(gKill, { row: 1, col: 1 }, {
+      hp: 10,
+      shield: 9,
+    });
+    const rKill = applyMove(sKill, 'right');
+    expect(rKill.scoreDelta).toBe(9 * 25);
+    expect(rKill.state.shield).toBe(3); // 9 - 9 + 3
+    expect(rKill.state.stats.guardiansSlain).toBe(1);
+    const trapAfter = rKill.state.grid[3][3];
+    expect(trapAfter.kind === 'trap' && trapAfter.active).toBe(false);
+  });
+
+  it('permet la Permutation tactile du Héros à pleine charge sans déclencher la tuile cible', () => {
+    const grid = createUniformGoldGrid({ row: 1, col: 1 });
+    grid[1][2] = monster('m-boss', 12);
+    const state = makeCustomState(grid, { row: 1, col: 1 }, {
+      hp: 5,
+      heroCharge: 10,
+      maxHeroCharge: 10,
+    });
+
+    const res = applyHeroSwap(state, 'right');
+    expect(res.valid).toBe(true);
+    expect(res.isSwap).toBe(true);
+    expect(res.state.hp).toBe(5);
+    expect(res.state.heroPos).toEqual({ row: 1, col: 2 });
+    expect(res.state.grid[1][2].id).toBe('hero');
+    expect(res.state.grid[1][1].id).toBe('m-boss');
+    expect(res.state.heroCharge).toBe(0);
+
+    // Sans charge, la permutation est refusée
+    const retry = applyHeroSwap(res.state, 'left');
+    expect(retry.valid).toBe(false);
+  });
+
+  it('résout correctement le Coffre scellé (trésor vs Mimic) et l’Autel de Sang (ligne -> Or)', () => {
+    // Coffre trésor
+    const gChest = createUniformGoldGrid({ row: 1, col: 1 });
+    gChest[1][2] = { id: 'ch-1', kind: 'chest', value: 5, trapped: false };
+    const rChest = applyMove(
+      makeCustomState(gChest, { row: 1, col: 1 }, { hp: 7 }),
+      'right',
+    );
+    expect(rChest.scoreDelta).toBe(5 * 20);
+    expect(rChest.state.hp).toBe(9);
+    expect(rChest.state.combo).toBe(2);
+
+    // Coffre Mimic
+    const gMimic = createUniformGoldGrid({ row: 1, col: 1 });
+    gMimic[1][2] = { id: 'ch-2', kind: 'chest', value: 5, trapped: true };
+    const rMimic = applyMove(
+      makeCustomState(gMimic, { row: 1, col: 1 }, { hp: 10, shield: 2 }),
+      'right',
+    );
+    expect(rMimic.state.shield).toBe(0);
+    expect(rMimic.state.hp).toBe(7); // 10 - (5 - 2)
+    expect(rMimic.scoreDelta).toBe(5 * 15);
+
+    // Autel de Sang : -2 PV (ignore bouclier) et convertit les monstres de la ligne en Or
+    const gAltar = createUniformGoldGrid({ row: 1, col: 1 });
+    gAltar[1][2] = { id: 'alt-1', kind: 'altar', value: 2 };
+    gAltar[1][0] = monster('m-row-a', 7);
+    gAltar[1][3] = monster('m-row-b', 5);
+    const rAltar = applyMove(
+      makeCustomState(gAltar, { row: 1, col: 1 }, { hp: 10, shield: 6 }),
+      'right',
+    );
+    expect(rAltar.state.hp).toBe(8);
+    expect(rAltar.state.shield).toBe(6); // Bouclier ignoré
+    // m-row-a a glissé de (1,0) vers (1,1) en Or 7 ; m-row-b est resté en (1,3) en Or 5
+    expect(rAltar.state.grid[1][1]).toMatchObject({ kind: 'gold', value: 7 });
+    expect(rAltar.state.grid[1][3]).toMatchObject({ kind: 'gold', value: 5 });
+  });
+
+  it('applique les passifs des classes Alchimiste et Artificier', () => {
+    // Alchimiste : 8 PV max, surplus de Potion -> Bouclier
+    const alc = createInitialGameState({ heroClass: 'alchemist', seed: 101 });
+    expect(alc.maxHp).toBe(8);
+    const gAlc = createUniformGoldGrid({ row: 1, col: 1 });
+    gAlc[1][2] = potion('p-alc', 5);
+    const rAlc = applyMove(
+      makeCustomState(gAlc, { row: 1, col: 1 }, {
+        heroClass: 'alchemist',
+        hp: 6,
+        maxHp: 8,
+        shield: 1,
+      }),
+      'right',
+    );
+    expect(rAlc.state.hp).toBe(8);
+    expect(rAlc.state.shield).toBe(4); // 1 + (5 - 2 surplus) = 4
+
+    // Artificier : 9 PV max, démarre à 10/10 charge et immunisé au piège actif au 1er tour d'étage
+    const art = createInitialGameState({ heroClass: 'artificer', seed: 202 });
+    expect(art.maxHp).toBe(9);
+    expect(art.heroCharge).toBe(10);
+    expect(art.trapImmunityTurns).toBe(1);
+
+    const gArt = createUniformGoldGrid({ row: 1, col: 1 });
+    gArt[1][2] = trap('tr-art', 6, true);
+    const rArt = applyMove(
+      makeCustomState(gArt, { row: 1, col: 1 }, {
+        heroClass: 'artificer',
+        hp: 9,
+        maxHp: 9,
+        trapImmunityTurns: 1,
+      }),
+      'right',
+    );
+    expect(rArt.state.hp).toBe(9);
+    expect(rArt.scoreDelta).toBe(25);
+  });
+});
+

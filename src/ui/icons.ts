@@ -1,4 +1,4 @@
-import type { MonsterVariant, Tile } from '../engine/types';
+import type { HeroClassId, MonsterVariant, SealId, Tile } from '../engine/types';
 
 /**
  * Icônes SVG massives façon tampon d'imprimerie / pièces d'échecs modernes.
@@ -6,19 +6,36 @@ import type { MonsterVariant, Tile } from '../engine/types';
  * centrage optique strict dans un cadre 64×64.
  */
 export const Icons = {
-  /** Héros : heaume / pion royal plein (2 formes) */
-  hero(): string {
-    return `<svg class="tile-svg" viewBox="0 0 64 64" aria-hidden="true">
-      <path d="M16 14L32 8L48 14V36L32 54L16 36Z" fill="currentColor"/>
-      <path d="M22 27H42V33H35V45H29V33H22Z" fill="#1A1917"/>
-    </svg>`;
+  /** Héros selon la classe (Chevalier, Alchimiste, Artificier — <= 3 formes) */
+  hero(heroClass: HeroClassId = 'knight'): string {
+    switch (heroClass) {
+      case 'alchemist':
+        return `<svg class="tile-svg" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M32 9L52 25L45 53H19L12 25Z" fill="currentColor"/>
+          <circle cx="32" cy="33" r="8.5" fill="#1A1917"/>
+          <circle cx="32" cy="33" r="3.5" fill="#D99B26"/>
+        </svg>`;
+      case 'artificer':
+        return `<svg class="tile-svg" viewBox="0 0 64 64" aria-hidden="true">
+          <polygon points="32,8 51,21 51,43 32,56 13,43 13,21" fill="currentColor"/>
+          <circle cx="25" cy="32" r="5.5" fill="#1A1917"/>
+          <circle cx="39" cy="32" r="5.5" fill="#1A1917"/>
+        </svg>`;
+      case 'knight':
+      default:
+        return `<svg class="tile-svg" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M16 14L32 8L48 14V36L32 54L16 36Z" fill="currentColor"/>
+          <path d="M22 27H42V33H35V45H29V33H22Z" fill="#1A1917"/>
+        </svg>`;
+    }
   },
 
   /**
-   * Monstres — 3 paliers par densité d'encre et masse de silhouette :
-   * - Slime : tracé simple épuré (3 formes)
-   * - Squelette : crâne plein massif (3 formes)
-   * - Gargouille : blason cornu plein monumental (3 formes)
+   * Monstres — 4 paliers par densité d'encre et masse de silhouette :
+   * - Slime : tracé simple épuré
+   * - Squelette : crâne plein massif
+   * - Gargouille : blason cornu plein monumental
+   * - Gardien : couronne souveraine pleine (Mini-Boss)
    */
   monster(variant: MonsterVariant): string {
     switch (variant) {
@@ -39,6 +56,12 @@ export const Icons = {
           <path d="M10 10L24 20H40L54 10L56 36L32 56L8 36Z" fill="currentColor"/>
           <polygon points="18,30 29,34 21,39" fill="#F7E4E1"/>
           <polygon points="46,30 35,34 43,39" fill="#F7E4E1"/>
+        </svg>`;
+      case 'guardian':
+        return `<svg class="tile-svg tile-svg-guardian" viewBox="0 0 64 64" aria-hidden="true">
+          <polygon points="10,48 12,18 24,30 32,12 40,30 52,18 54,48" fill="currentColor"/>
+          <rect x="10" y="51" width="44" height="5" fill="currentColor"/>
+          <polygon points="32,31 37,39 32,45 27,39" fill="#F7E4E1"/>
         </svg>`;
     }
   },
@@ -68,7 +91,7 @@ export const Icons = {
     </svg>`;
   },
 
-  /** Piège à pics : 3 pointes pleines si actif, plaque basse rétractée si désarmé (3 formes max) */
+  /** Piège à pics : 3 pointes pleines si actif, plaque basse rétractée si désarmé */
   trap(active: boolean): string {
     if (active) {
       return `<svg class="tile-svg" viewBox="0 0 64 64" aria-hidden="true">
@@ -93,10 +116,48 @@ export const Icons = {
     </svg>`;
   },
 
-  forTile(tile: Tile): string {
+  /** Coffre scellé (Étage 2+) : coffre massif + serrure (indice discret rouge si Mimic) */
+  chest(trapped: boolean): string {
+    const lockFill = trapped ? '#C92A2A' : '#FAF8F2';
+    return `<svg class="tile-svg" viewBox="0 0 64 64" aria-hidden="true">
+      <rect x="11" y="17" width="42" height="12" rx="2" fill="currentColor"/>
+      <rect x="13" y="32" width="38" height="20" rx="2" fill="currentColor"/>
+      <rect x="28" y="27" width="8" height="10" fill="${lockFill}"/>
+    </svg>`;
+  },
+
+  /** Autel de Sang (Étage 3+) : calice de pierre & goutte pleine (2 formes) */
+  altar(): string {
+    return `<svg class="tile-svg" viewBox="0 0 64 64" aria-hidden="true">
+      <path d="M32 10C32 10 45 25 45 34C45 41.5 39.2 47 32 47C24.8 47 19 41.5 19 34C19 25 32 10 32 10Z" fill="currentColor"/>
+      <rect x="14" y="50" width="36" height="6" fill="currentColor"/>
+    </svg>`;
+  },
+
+  /** Tampons minimalistes des 6 Sceaux */
+  seal(sealId: SealId): string {
+    switch (sealId) {
+      case 'forge':
+        return Icons.shield();
+      case 'sapper':
+        return Icons.bomb();
+      case 'thorns':
+        return Icons.trap(true);
+      case 'greed':
+        return Icons.gold();
+      case 'grace':
+        return `<svg class="tile-svg" viewBox="0 0 64 64" aria-hidden="true">
+          <polygon points="32,8 39,25 57,25 42,36 48,54 32,43 16,54 22,36 7,25 25,25" fill="currentColor"/>
+        </svg>`;
+      case 'vampiric':
+        return Icons.altar();
+    }
+  },
+
+  forTile(tile: Tile, heroClass: HeroClassId = 'knight'): string {
     switch (tile.kind) {
       case 'hero':
-        return Icons.hero();
+        return Icons.hero(heroClass);
       case 'monster':
         return Icons.monster(tile.variant);
       case 'potion':
@@ -109,25 +170,29 @@ export const Icons = {
         return Icons.trap(tile.active);
       case 'bomb':
         return Icons.bomb();
+      case 'chest':
+        return Icons.chest(tile.trapped);
+      case 'altar':
+        return Icons.altar();
     }
   },
 
   soundOn(): string {
-    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    return `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <polygon points="3,9 8,9 14,4 14,20 8,15 3,15"/>
       <path d="M17.5 8.5A5.5 5.5 0 0 1 17.5 15.5" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/>
     </svg>`;
   },
 
   soundOff(): string {
-    return `<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    return `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <polygon points="3,9 8,9 14,4 14,20 8,15 3,15"/>
       <path d="M17 9L22 15M22 9L17 15" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square"/>
     </svg>`;
   },
 
   restart(): string {
-    return `<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square" aria-hidden="true">
+    return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="square" aria-hidden="true">
       <path d="M4 12a8 8 0 1 0 2.5-5.8L4 8.5"/>
       <polygon points="3,3 3,9.5 9.5,9.5" fill="currentColor" stroke="none"/>
     </svg>`;

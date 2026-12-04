@@ -1,4 +1,4 @@
-import type { DailySeed, GameMode, GameState } from '../engine/types';
+import type { DailySeed, GameMode, GameState, HeroClassId } from '../engine/types';
 
 const STORAGE_KEY = 'fourfold.save.v1';
 
@@ -23,6 +23,8 @@ export interface PersistedData {
   readonly totalTurns: number;
   readonly muted: boolean;
   readonly lastMode: GameMode;
+  readonly selectedClass: HeroClassId;
+  readonly unlockedClasses: readonly HeroClassId[];
   readonly dailyRecords: Readonly<Record<string, DailyRunRecord>>;
   readonly activeClassicState: GameState | null;
   readonly activeDailySession: ActiveDailySession | null;
@@ -35,6 +37,8 @@ const DEFAULT_DATA: PersistedData = {
   totalTurns: 0,
   muted: false,
   lastMode: 'classic',
+  selectedClass: 'knight',
+  unlockedClasses: ['knight'],
   dailyRecords: {},
   activeClassicState: null,
   activeDailySession: null,
@@ -44,16 +48,23 @@ function isObject(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null;
 }
 
+function isHeroClassId(val: unknown): val is HeroClassId {
+  return val === 'knight' || val === 'alchemist' || val === 'artificer';
+}
+
 function isValidSavedGameState(val: unknown): val is GameState {
   if (!isObject(val)) return false;
   return (
     (val['mode'] === 'classic' || val['mode'] === 'daily') &&
+    isHeroClassId(val['heroClass']) &&
     typeof val['hp'] === 'number' &&
     typeof val['shield'] === 'number' &&
     typeof val['score'] === 'number' &&
     typeof val['turn'] === 'number' &&
     typeof val['floor'] === 'number' &&
     typeof val['combo'] === 'number' &&
+    typeof val['heroCharge'] === 'number' &&
+    Array.isArray(val['seals']) &&
     typeof val['isGameOver'] === 'boolean' &&
     Array.isArray(val['grid']) &&
     val['grid'].length === 4
@@ -62,6 +73,7 @@ function isValidSavedGameState(val: unknown): val is GameState {
 
 /**
  * Service de persistance hors-ligne localStorage avec repli mémoire sécurisé.
+ * Gère aussi le déblocage persistant des Pions (Alchimiste, Artificier).
  */
 export class StorageService {
   private memoryCache: PersistedData;
@@ -96,6 +108,25 @@ export class StorageService {
         typeof parsed['muted'] === 'boolean' ? parsed['muted'] : false;
       const lastMode: GameMode =
         parsed['lastMode'] === 'daily' ? 'daily' : 'classic';
+
+      const unlockedSet = new Set<HeroClassId>(['knight']);
+      if (Array.isArray(parsed['unlockedClasses'])) {
+        for (const item of parsed['unlockedClasses']) {
+          if (isHeroClassId(item)) {
+            unlockedSet.add(item);
+          }
+        }
+      }
+      if (bestFloor >= 4) {
+        unlockedSet.add('alchemist');
+      }
+      const unlockedClasses = Array.from(unlockedSet);
+
+      const rawSelected = parsed['selectedClass'];
+      const selectedClass: HeroClassId =
+        isHeroClassId(rawSelected) && unlockedSet.has(rawSelected)
+          ? rawSelected
+          : 'knight';
 
       const dailyRecords: Record<string, DailyRunRecord> = {};
       if (isObject(parsed['dailyRecords'])) {
@@ -147,6 +178,8 @@ export class StorageService {
         totalTurns,
         muted,
         lastMode,
+        selectedClass,
+        unlockedClasses,
         dailyRecords,
         activeClassicState,
         activeDailySession,
@@ -164,7 +197,7 @@ export class StorageService {
     try {
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
     } catch {
-      // Quota dépassé ou mode privé strict : conservé en mémoire vive
+      // Quota dépassé ou mode privé strict
     }
   }
 
@@ -190,12 +223,44 @@ export class StorageService {
     });
   }
 
+  public setSelectedClass(heroClass: HeroClassId): void {
+    if (!this.memoryCache.unlockedClasses.includes(heroClass)) {
+      return;
+    }
+    this.writeToDisk({
+      ...this.memoryCache,
+      selectedClass: heroClass,
+    });
+  }
+
+  /** Évalue les exploits en cours de partie et retourne les nouvelles classes débloquées */
+  public evaluateClassUnlocks(state: GameState): readonly HeroClassId[] {
+    const current = new Set<HeroClassId>(this.memoryCache.unlockedClasses);
+    const newlyUnlocked: HeroClassId[] = [];
+
+    if (state.floor >= 4 && !current.has('alchemist')) {
+      current.add('alchemist');
+      newlyUnlocked.push('alchemist');
+    }
+    if (state.stats.maxBombHits >= 3 && !current.has('artificer')) {
+      current.add('artificer');
+      newlyUnlocked.push('artificer');
+    }
+
+    if (newlyUnlocked.length > 0) {
+      this.writeToDisk({
+        ...this.memoryCache,
+        unlockedClasses: Array.from(current),
+      });
+    }
+    return newlyUnlocked;
+  }
+
   public getDailyRecord(date: DailySeed): DailyRunRecord | null {
     return this.memoryCache.dailyRecords[date] ?? null;
   }
 
   public saveActiveClassic(state: GameState | null): void {
-    // Met aussi à jour le record en direct si le joueur bat son meilleur score
     const bestScore =
       state !== null
         ? Math.max(this.memoryCache.bestScore, state.score)
@@ -220,14 +285,11 @@ export class StorageService {
     });
   }
 
-  /**
-   * Enregistre la fin d'une partie Classique ou Défi du Jour.
-   * Pour le Défi du Jour, seul le premier essai officiel de la date YYYY-MM-DD fige le score officiel.
-   */
   public recordCompletedRun(
     state: GameState,
     isOfficialDailyAttempt: boolean,
   ): { readonly isNewBestClassic: boolean; readonly lockedOfficialDaily: boolean } {
+    this.evaluateClassUnlocks(state);
     const prev = this.memoryCache;
     let bestScore = prev.bestScore;
     let bestFloor = prev.bestFloor;

@@ -2,6 +2,7 @@ import { GRID_SIZE, type Direction, type GridIndex, type GridPos } from '../engi
 
 export interface InputCallbacks {
   readonly onDirection: (direction: Direction) => void;
+  readonly onHeroTap: () => void;
   readonly onFirstGesture: () => void;
   readonly onPressStart?: () => void;
   readonly onPressEnd?: () => void;
@@ -19,7 +20,8 @@ const TAP_MAX_DRIFT_PX = 14;
  * Gestionnaire unifié des entrées :
  * - Swipe global sur tout l'écran (seuil strict 24px)
  * - Tap direct sur une case orthogonale adjacente au Héros
- * - Clavier (Flèches + WASD + ZQSD, Entrée/Espace pour relance, Échap pour modale)
+ * - Tap direct sur le Héros (ou touche Espace / E) pour armer la Permutation
+ * - Clavier (Flèches + WASD + ZQSD, Entrée pour relance, Échap pour modale)
  */
 export class InputController {
   private readonly root: HTMLElement;
@@ -114,7 +116,7 @@ export class InputController {
       return;
     }
 
-    // 2. Tap précis sur une case orthogonale adjacente au Héros
+    // 2. Tap précis sur le Héros (Permutation) ou sur une case orthogonale adjacente
     if (dist <= TAP_MAX_DRIFT_PX) {
       const tappedCell = this.resolveBoardCellAt(e.clientX, e.clientY);
       if (!tappedCell) {
@@ -123,6 +125,11 @@ export class InputController {
       const hero = this.callbacks.getHeroPos();
       const dRow = tappedCell.row - hero.row;
       const dCol = tappedCell.col - hero.col;
+
+      if (dRow === 0 && dCol === 0) {
+        this.callbacks.onHeroTap();
+        return;
+      }
 
       if (Math.abs(dRow) + Math.abs(dCol) === 1) {
         if (dRow === -1) this.callbacks.onDirection('up');
@@ -181,6 +188,12 @@ export class InputController {
 
     const key = e.key.toLowerCase();
     const code = e.code;
+
+    if (key === ' ' || key === 'e') {
+      e.preventDefault();
+      this.callbacks.onHeroTap();
+      return;
+    }
 
     let direction: Direction | null = null;
     if (key === 'arrowup' || key === 'w' || key === 'z' || code === 'KeyW') {
