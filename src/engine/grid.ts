@@ -145,6 +145,8 @@ export function createInitialGameState(
     comboGrace: 0,
     turn: 0,
     floor: 1,
+    floorTurn: 0,
+    stairsSpawnedOnFloor: false,
     isGameOver: false,
     heroCharge: classDef.startingCharge,
     maxHeroCharge: HERO_CHARGE_MAX,
@@ -363,6 +365,7 @@ export function applyMove(state: GameState, direction: Direction): MoveResult {
   let damageAbsorbed = 0;
   let triggeredScreenShake = false;
   let guardianDefeated = false;
+  let descendedStairs = false;
 
   const stats = { ...state.stats };
   const bombTransmutations: BombTransmutation[] = [];
@@ -797,6 +800,19 @@ export function applyMove(state: GameState, direction: Direction): MoveResult {
       break;
     }
 
+    case 'stairs': {
+      descendedStairs = true;
+      const bonus = 50 * combo;
+      score += bonus;
+      floatingTexts.push({
+        row: targetRow,
+        col: targetCol,
+        text: `ÉTAGE ${state.floor + 1} · +${bonus}`,
+        tone: 'guardian',
+      });
+      break;
+    }
+
     case 'hero':
       break;
   }
@@ -894,11 +910,22 @@ export function applyMove(state: GameState, direction: Direction): MoveResult {
   }
 
   const nextTurn = state.turn + 1;
-  const nextFloor = computeFloor(nextTurn);
-  const floorChanged = nextFloor > state.floor;
+  const nextFloor = descendedStairs ? state.floor + 1 : state.floor;
+  const floorChanged = descendedStairs;
+  const nextFloorTurn = descendedStairs ? 0 : state.floorTurn + 1;
+
+  // Après 15 tours à l'étage courant, un Escalier apparaît dans les tuiles
+  const shouldSpawnStairs =
+    !descendedStairs &&
+    !state.stairsSpawnedOnFloor &&
+    nextFloorTurn >= TURNS_PER_FLOOR;
+  const nextStairsSpawnedOnFloor = descendedStairs
+    ? false
+    : state.stairsSpawnedOnFloor || shouldSpawnStairs;
 
   // Vérifie si le Gardien d'Étage doit apparaître (1 par étage pair : 2, 4, 6...)
   const shouldSpawnGuardian =
+    !shouldSpawnStairs &&
     nextFloor >= 2 &&
     nextFloor % 2 === 0 &&
     nextFloor > state.lastGuardianFloor;
@@ -918,7 +945,9 @@ export function applyMove(state: GameState, direction: Direction): MoveResult {
   }
 
   const pityTriggered =
-    !shouldSpawnGuardian && isPityConditionMet(remainingTiles, hp);
+    !shouldSpawnStairs &&
+    !shouldSpawnGuardian &&
+    isPityConditionMet(remainingTiles, hp);
   const spawnedTile = spawnNextTile(
     rng,
     nextFloor,
@@ -928,6 +957,7 @@ export function applyMove(state: GameState, direction: Direction): MoveResult {
     {
       seals: state.seals,
       heroClass: state.heroClass,
+      forceStairs: shouldSpawnStairs,
       forceGuardian: shouldSpawnGuardian,
     },
   );
@@ -1001,6 +1031,8 @@ export function applyMove(state: GameState, direction: Direction): MoveResult {
     comboGrace,
     turn: nextTurn,
     floor: nextFloor,
+    floorTurn: nextFloorTurn,
+    stairsSpawnedOnFloor: nextStairsSpawnedOnFloor,
     isGameOver: false,
     heroCharge: nextHeroCharge,
     pendingSealChoices,
@@ -1084,6 +1116,9 @@ export function formatShareSummary(state: GameState): string {
           break;
         case 'altar':
           rowStr += '🩸';
+          break;
+        case 'stairs':
+          rowStr += '🪜';
           break;
       }
     }

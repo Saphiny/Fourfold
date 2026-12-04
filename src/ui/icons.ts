@@ -134,6 +134,14 @@ export const Icons = {
     </svg>`;
   },
 
+  /** Escalier vers l'étage suivant : 4 marches gravées pleines (2 formes) */
+  stairs(): string {
+    return `<svg class="tile-svg" viewBox="0 0 64 64" aria-hidden="true">
+      <polygon points="10,52 10,41 21,41 21,31 33,31 33,21 44,21 44,12 54,12 54,52" fill="currentColor"/>
+      <polygon points="14,14 28,14 21,24" fill="currentColor"/>
+    </svg>`;
+  },
+
   /** Tampons minimalistes des 6 Sceaux */
   seal(sealId: SealId): string {
     switch (sealId) {
@@ -174,7 +182,17 @@ export const Icons = {
         return Icons.chest(tile.trapped);
       case 'altar':
         return Icons.altar();
+      case 'stairs':
+        return Icons.stairs();
     }
+  },
+
+  menu(): string {
+    return `<svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <rect x="3" y="5" width="18" height="2.6"/>
+      <rect x="3" y="10.7" width="18" height="2.6"/>
+      <rect x="3" y="16.4" width="18" height="2.6"/>
+    </svg>`;
   },
 
   soundOn(): string {

@@ -563,17 +563,45 @@ describe('Fourfold Engine — Défi du Jour, Courbe d’étage, Pity System & In
   });
 });
 
-describe('Fourfold Engine — Sceaux, Gardien, Permutation, Coffre, Autel & Classes', () => {
-  it('propose 2 Sceaux distincts au passage à l’étage 2, bloque les coups en attente, puis applique le Sceau choisi', () => {
+describe('Fourfold Engine — Escalier, Sceaux, Gardien, Permutation, Coffre, Autel & Classes', () => {
+  it('fait apparaître un Escalier après 15 tours à l’étage et descend uniquement lorsqu’on le touche', () => {
     const grid = createUniformGoldGrid({ row: 1, col: 1 });
-    const state = makeCustomState(grid, { row: 1, col: 1 }, { turn: 14, floor: 1 });
+    const state = makeCustomState(grid, { row: 1, col: 1 }, {
+      turn: 14,
+      floorTurn: 14,
+      floor: 1,
+      stairsSpawnedOnFloor: false,
+    });
 
-    const res = applyMove(state, 'right');
+    // 15e tour de l'étage => Escalier généré sur la bordure, on reste encore à l'étage 1
+    const resSpawn = applyMove(state, 'right');
+    expect(resSpawn.valid).toBe(true);
+    expect(resSpawn.state.floor).toBe(1);
+    expect(resSpawn.state.stairsSpawnedOnFloor).toBe(true);
+    expect(resSpawn.spawnedTile).toMatchObject({ kind: 'stairs', value: 2 });
+
+    // Marcher sur l'Escalier descend à l'étage 2, réinitialise floorTurn, propose 2 Sceaux et fait apparaître le Gardien
+    const gDescend = createUniformGoldGrid({ row: 1, col: 1 });
+    gDescend[1][2] = { id: 'stairs-2', kind: 'stairs', value: 2 };
+    const sDescend = makeCustomState(gDescend, { row: 1, col: 1 }, {
+      turn: 15,
+      floorTurn: 15,
+      floor: 1,
+      stairsSpawnedOnFloor: true,
+    });
+    const res = applyMove(sDescend, 'right');
     expect(res.valid).toBe(true);
     expect(res.state.floor).toBe(2);
+    expect(res.state.floorTurn).toBe(0);
+    expect(res.state.stairsSpawnedOnFloor).toBe(false);
     expect(res.state.pendingSealChoices).not.toBeNull();
     expect(res.state.pendingSealChoices).toHaveLength(2);
     expect(res.state.pendingSealChoices![0]).not.toBe(res.state.pendingSealChoices![1]);
+    expect(res.spawnedTile).toMatchObject({
+      kind: 'monster',
+      variant: 'guardian',
+      isGuardian: true,
+    });
 
     // Un coup pendant la sélection de Sceau est bloqué
     const blocked = applyMove(res.state, 'left');
@@ -638,13 +666,16 @@ describe('Fourfold Engine — Sceaux, Gardien, Permutation, Coffre, Autel & Clas
     );
     expect(rGrace.state.comboGrace).toBe(3);
 
-    // Sang (+2 PV à la montée d'étage)
+    // Sang (+2 PV lors de la descente par l'Escalier)
     const gVamp = createUniformGoldGrid({ row: 1, col: 1 });
+    gVamp[1][2] = { id: 'stairs-vamp', kind: 'stairs', value: 2 };
     const rVamp = applyMove(
       makeCustomState(gVamp, { row: 1, col: 1 }, {
         hp: 5,
-        turn: 14,
+        turn: 15,
+        floorTurn: 15,
         floor: 1,
+        stairsSpawnedOnFloor: true,
         seals: ['vampiric', 'forge', 'grace'],
       }),
       'right',
@@ -652,17 +683,7 @@ describe('Fourfold Engine — Sceaux, Gardien, Permutation, Coffre, Autel & Clas
     expect(rVamp.state.hp).toBe(7);
   });
 
-  it('fait apparaître un Gardien aux étages pairs et octroie ses récompenses à sa défaite', () => {
-    const grid = createUniformGoldGrid({ row: 1, col: 1 });
-    const state = makeCustomState(grid, { row: 1, col: 1 }, { turn: 14, floor: 1 });
-    const resSpawn = applyMove(state, 'right');
-    expect(resSpawn.state.floor).toBe(2);
-    expect(resSpawn.spawnedTile).toMatchObject({
-      kind: 'monster',
-      variant: 'guardian',
-      isGuardian: true,
-    });
-
+  it('octroie les récompenses du Gardien d’Étage à sa défaite', () => {
     // Combat contre un Gardien : +25x score, +3 Bouclier et désarme tous les pièges actifs
     const gKill = createUniformGoldGrid({ row: 1, col: 1 });
     gKill[1][2] = {

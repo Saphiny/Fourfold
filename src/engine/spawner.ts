@@ -14,6 +14,7 @@ import {
   type PotionTile,
   type SealId,
   type ShieldTile,
+  type StairsTile,
   type Tile,
   type TileKind,
 } from './types';
@@ -29,6 +30,7 @@ export interface SpawnContext {
   readonly seals?: readonly SealId[];
   readonly heroClass?: HeroClassId;
   readonly forceGuardian?: boolean;
+  readonly forceStairs?: boolean;
 }
 
 /** Détermine la variante visuelle du monstre selon sa force exacte */
@@ -170,11 +172,28 @@ export function createTileOfKind(
       };
       return tile;
     }
+    case 'stairs': {
+      const tile: StairsTile = {
+        id,
+        kind: 'stairs',
+        value: floor + 1,
+      };
+      return tile;
+    }
   }
 }
 
+/** Crée une tuile Escalier menant vers l'étage floor + 1 */
+export function createStairsTile(floor: number, id: string): StairsTile {
+  return {
+    id,
+    kind: 'stairs',
+    value: floor + 1,
+  };
+}
+
 interface KindWeight {
-  readonly kind: Exclude<TileKind, 'hero'>;
+  readonly kind: Exclude<TileKind, 'hero' | 'stairs'>;
   readonly weight: number;
 }
 
@@ -220,7 +239,7 @@ function getFloorWeights(
 function pickWeightedKind(
   rng: DeterministicRng,
   weights: readonly KindWeight[],
-): Exclude<TileKind, 'hero'> {
+): Exclude<TileKind, 'hero' | 'stairs'> {
   let total = 0;
   for (const item of weights) {
     total += item.weight;
@@ -256,6 +275,7 @@ export function isPityConditionMet(
 
 /**
  * Génère la prochaine tuile à l'étage courant.
+ * - Si `forceStairs` est actif (15 tours à l'étage), génère l'Escalier vers l'étage suivant.
  * - Si `forceGuardian` est actif (étage pair), génère le Gardien d'Étage.
  * - Si `pityActive` est vrai, exactement 65 % de chance de générer une Potion ou un Bouclier.
  */
@@ -267,6 +287,9 @@ export function spawnNextTile(
   maxMonsterValue = 12,
   context?: SpawnContext,
 ): Tile {
+  if (context?.forceStairs) {
+    return createStairsTile(floor, id);
+  }
   if (context?.forceGuardian) {
     return createGuardianTile(floor, id);
   }

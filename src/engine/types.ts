@@ -26,7 +26,8 @@ export type TileKind =
   | 'trap'
   | 'bomb'
   | 'chest'
-  | 'altar';
+  | 'altar'
+  | 'stairs';
 
 export type GridIndex = 0 | 1 | 2 | 3;
 
@@ -94,6 +95,12 @@ export interface AltarTile {
   readonly value: number;
 }
 
+export interface StairsTile {
+  readonly id: string;
+  readonly kind: 'stairs';
+  readonly value: number;
+}
+
 export type Tile =
   | HeroTile
   | MonsterTile
@@ -103,7 +110,8 @@ export type Tile =
   | TrapTile
   | BombTile
   | ChestTile
-  | AltarTile;
+  | AltarTile
+  | StairsTile;
 
 export type GridRow = [Tile, Tile, Tile, Tile];
 export type BoardGrid = [GridRow, GridRow, GridRow, GridRow];
@@ -141,6 +149,8 @@ export interface GameState {
   readonly comboGrace: number;
   readonly turn: number;
   readonly floor: number;
+  readonly floorTurn: number;
+  readonly stairsSpawnedOnFloor: boolean;
   readonly isGameOver: boolean;
   readonly heroCharge: number;
   readonly maxHeroCharge: number;

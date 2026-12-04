@@ -54,6 +54,8 @@ function getTileVariantClass(tile: Tile): string {
       return tile.trapped ? 'tile-chest tile-chest-trapped' : 'tile-chest';
     case 'altar':
       return 'tile-altar';
+    case 'stairs':
+      return 'tile-stairs';
   }
 }
 
@@ -66,6 +68,9 @@ function getTileBadgeText(tile: Tile): string {
   }
   if (tile.kind === 'altar') {
     return `-${tile.value}`;
+  }
+  if (tile.kind === 'stairs') {
+    return `↓${tile.value}`;
   }
   return String(tile.value);
 }
@@ -102,6 +107,8 @@ function getTileAriaLabel(tile: Tile, row: number, col: number): string {
       return `Coffre scellé (${pos})`;
     case 'altar':
       return `Autel de Sang -${tile.value} PV (${pos})`;
+    case 'stairs':
+      return `Escalier vers l’étage ${tile.value} (${pos})`;
   }
 }
 

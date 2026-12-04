@@ -2,21 +2,36 @@ import {
   HERO_CLASS_CATALOG,
   HERO_MAX_SHIELD,
   SEAL_CATALOG,
+  TURNS_PER_FLOOR,
   type DailySeed,
-  type GameMode,
   type GameState,
   type HeroClassId,
   type SealId,
 } from '../engine/types';
-import type { DailyRunRecord } from '../services/storage';
+import type {
+  DailyRunRecord,
+  LeaderboardEntry,
+  PersistedData,
+} from '../services/storage';
 import { Icons } from './icons';
 
+export type ActiveScreen =
+  | 'menu'
+  | 'class-select'
+  | 'leaderboard'
+  | 'settings'
+  | 'game';
+
 export interface ScreensCallbacks {
-  readonly onSelectMode: (mode: GameMode) => void;
-  readonly onSelectClass: (heroClass: HeroClassId) => void;
+  readonly onContinue: () => void;
+  readonly onStartNewGameWithClass: (heroClass: HeroClassId) => void;
+  readonly onStartDaily: () => void;
+  readonly onOpenScreen: (screen: ActiveScreen) => void;
   readonly onChooseSeal: (sealId: SealId) => void;
   readonly onRestart: () => void;
   readonly onToggleMute: () => void;
+  readonly onToggleHaptics: () => void;
+  readonly onResetAllData: () => void;
   readonly onShare: () => Promise<boolean>;
 }
 
@@ -25,25 +40,27 @@ function formatNumberFr(value: number): string {
 }
 
 export interface HudSnapshot {
+  readonly activeScreen: ActiveScreen;
   readonly state: GameState;
-  readonly bestClassicScore: number;
+  readonly persisted: PersistedData;
+  readonly hasContinuableRun: boolean;
+  readonly continueSummary: string;
   readonly todaySeed: DailySeed;
   readonly todayDailyRecord: DailyRunRecord | null;
   readonly isOfficialDailyAttempt: boolean;
-  readonly unlockedClasses: readonly HeroClassId[];
   readonly swapArmed: boolean;
   readonly muted: boolean;
+  readonly hapticsEnabled: boolean;
   readonly isNewBestClassic?: boolean;
   readonly lockedOfficialDaily?: boolean;
 }
 
 /**
- * Interface papier gravé & encre, zéro carte flottante et zéro badge SaaS :
- * - Barre supérieure fine intégrée (Fourfold, Classique / Jour, Pion, Score brut, Combo, Étage, ?, Son)
- * - Rangée discrète de tampons Sceaux (affichée uniquement dès qu'un Sceau est actif)
- * - Carte imprimée de choix de Sceau (1 parmi 2) aux changements d'étage
- * - Modale Pions (Chevalier / Alchimiste / Artificier) et modale Règles
- * - Jauges rectangulaires segmentées en crans physiques (PV dynamiques 8..10, Bouclier 10)
+ * Interface papier gravé & encre complète :
+ * - Menu Principal au lancement (Continuer, Nouvelle Partie, Défi du jour, Classement, Réglages)
+ * - Sélection de classe avant toute Nouvelle Partie
+ * - Classement local (Top 10 Classique + Défis du jour) & Réglages (Son, Haptique, Règles, Reset)
+ * - Écran de jeu minimaliste avec HUD intégré, Sceaux, Escalier, Jauges à crans et Game Over imprimé
  */
 export class ScreensView {
   public readonly rootEl: HTMLDivElement;
@@ -51,11 +68,37 @@ export class ScreensView {
 
   private readonly callbacks: ScreensCallbacks;
 
-  private readonly modeClassicBtn: HTMLButtonElement;
-  private readonly modeDailyBtn: HTMLButtonElement;
-  private readonly dailyDoneMark: HTMLSpanElement;
-  private readonly classBtn: HTMLButtonElement;
+  // Conteneurs des 5 écrans
+  private readonly menuScreenEl: HTMLElement;
+  private readonly classSelectScreenEl: HTMLElement;
+  private readonly leaderboardScreenEl: HTMLElement;
+  private readonly settingsScreenEl: HTMLElement;
+  private readonly gameScreenEl: HTMLDivElement;
 
+  // Menu Principal
+  private readonly menuContinueBtn: HTMLButtonElement;
+  private readonly menuContinueSubEl: HTMLSpanElement;
+  private readonly menuDailySubEl: HTMLSpanElement;
+
+  // Sélection de classe
+  private readonly classSelectListEl: HTMLDivElement;
+
+  // Classement
+  private readonly lbSummaryEl: HTMLDivElement;
+  private readonly lbTabClassicBtn: HTMLButtonElement;
+  private readonly lbTabDailyBtn: HTMLButtonElement;
+  private readonly lbRowsEl: HTMLDivElement;
+  private leaderboardTab: 'classic' | 'daily' = 'classic';
+
+  // Réglages
+  private readonly settingSoundBtn: HTMLButtonElement;
+  private readonly settingHapticsBtn: HTMLButtonElement;
+  private readonly settingResetBtn: HTMLButtonElement;
+  private resetConfirmArmed = false;
+
+  // HUD en jeu
+  private readonly gameModeLabelEl: HTMLSpanElement;
+  private readonly gameClassLabelEl: HTMLSpanElement;
   private readonly scoreValueEl: HTMLSpanElement;
   private readonly comboValueEl: HTMLSpanElement;
   private readonly floorValueEl: HTMLSpanElement;
@@ -72,8 +115,6 @@ export class ScreensView {
 
   private readonly muteBtn: HTMLButtonElement;
   private readonly rulesModalBackdrop: HTMLDivElement;
-  private readonly classesModalBackdrop: HTMLDivElement;
-  private readonly classesListEl: HTMLDivElement;
 
   private readonly sealOverlay: HTMLDivElement;
   private readonly sealChoicesWrap: HTMLDivElement;
@@ -87,7 +128,6 @@ export class ScreensView {
   private readonly shareBtn: HTMLButtonElement;
 
   private rulesOpen = false;
-  private classesOpen = false;
   private shareResetTimer: number | null = null;
   private lastCombo = 1;
   private renderedSealsKey = '';
@@ -99,8 +139,245 @@ export class ScreensView {
     this.rootEl.className = 'app-shell';
 
     // -------------------------------------------------------------------------
-    // 1. BARRE SUPÉRIEURE FINE INTÉGRÉE
+    // ÉCRAN 1 : MENU PRINCIPAL
     // -------------------------------------------------------------------------
+    this.menuScreenEl = document.createElement('section');
+    this.menuScreenEl.id = 'main-menu-screen';
+    this.menuScreenEl.className = 'screen-panel menu-screen';
+    this.menuScreenEl.dataset['uiInteractive'] = 'true';
+
+    const menuHero = document.createElement('div');
+    menuHero.className = 'menu-hero';
+
+    const menuEmblem = document.createElement('div');
+    menuEmblem.className = 'menu-emblem';
+    menuEmblem.innerHTML = Icons.hero('knight');
+
+    const menuTitle = document.createElement('h1');
+    menuTitle.className = 'menu-title';
+    menuTitle.textContent = 'Fourfold';
+
+    const menuTagline = document.createElement('p');
+    menuTagline.className = 'menu-tagline';
+    menuTagline.textContent = 'Micro-roguelike tactique 4×4';
+
+    menuHero.append(menuEmblem, menuTitle, menuTagline);
+
+    const menuNav = document.createElement('nav');
+    menuNav.className = 'menu-nav';
+    menuNav.setAttribute('aria-label', 'Menu principal');
+
+    this.menuContinueBtn = document.createElement('button');
+    this.menuContinueBtn.type = 'button';
+    this.menuContinueBtn.id = 'btn-menu-continue';
+    this.menuContinueBtn.className = 'menu-btn menu-btn-primary';
+    const contLabel = document.createElement('span');
+    contLabel.className = 'menu-btn-label';
+    contLabel.textContent = 'Continuer';
+    this.menuContinueSubEl = document.createElement('span');
+    this.menuContinueSubEl.className = 'menu-btn-sub tabular';
+    this.menuContinueSubEl.textContent = 'Aucune partie en cours';
+    this.menuContinueBtn.append(contLabel, this.menuContinueSubEl);
+    this.menuContinueBtn.addEventListener('click', () =>
+      callbacks.onContinue(),
+    );
+
+    const newBtn = document.createElement('button');
+    newBtn.type = 'button';
+    newBtn.id = 'btn-menu-new';
+    newBtn.className = 'menu-btn';
+    newBtn.innerHTML = `<span class="menu-btn-label">Nouvelle Partie</span><span class="menu-btn-sub">Choisir une classe</span>`;
+    newBtn.addEventListener('click', () =>
+      callbacks.onOpenScreen('class-select'),
+    );
+
+    const dailyBtn = document.createElement('button');
+    dailyBtn.type = 'button';
+    dailyBtn.id = 'btn-menu-daily';
+    dailyBtn.className = 'menu-btn';
+    const dailyLabel = document.createElement('span');
+    dailyLabel.className = 'menu-btn-label';
+    dailyLabel.textContent = 'Défi du jour';
+    this.menuDailySubEl = document.createElement('span');
+    this.menuDailySubEl.className = 'menu-btn-sub tabular';
+    this.menuDailySubEl.textContent = 'Graine quotidienne';
+    dailyBtn.append(dailyLabel, this.menuDailySubEl);
+    dailyBtn.addEventListener('click', () => callbacks.onStartDaily());
+
+    const lbBtn = document.createElement('button');
+    lbBtn.type = 'button';
+    lbBtn.id = 'btn-menu-leaderboard';
+    lbBtn.className = 'menu-btn';
+    lbBtn.innerHTML = `<span class="menu-btn-label">Classement</span><span class="menu-btn-sub">Records & Défis</span>`;
+    lbBtn.addEventListener('click', () =>
+      callbacks.onOpenScreen('leaderboard'),
+    );
+
+    const settingsBtn = document.createElement('button');
+    settingsBtn.type = 'button';
+    settingsBtn.id = 'btn-menu-settings';
+    settingsBtn.className = 'menu-btn';
+    settingsBtn.innerHTML = `<span class="menu-btn-label">Réglages</span><span class="menu-btn-sub">Audio, haptique & règles</span>`;
+    settingsBtn.addEventListener('click', () =>
+      callbacks.onOpenScreen('settings'),
+    );
+
+    menuNav.append(
+      this.menuContinueBtn,
+      newBtn,
+      dailyBtn,
+      lbBtn,
+      settingsBtn,
+    );
+    this.menuScreenEl.append(menuHero, menuNav);
+
+    // -------------------------------------------------------------------------
+    // ÉCRAN 2 : CHOIX DE CLASSE (NOUVELLE PARTIE)
+    // -------------------------------------------------------------------------
+    this.classSelectScreenEl = document.createElement('section');
+    this.classSelectScreenEl.id = 'class-select-screen';
+    this.classSelectScreenEl.className = 'screen-panel sub-screen is-hidden';
+    this.classSelectScreenEl.dataset['uiInteractive'] = 'true';
+
+    const csHead = this.buildSubScreenHeader(
+      'Nouvelle Partie',
+      'btn-class-select-back',
+      () => callbacks.onOpenScreen('menu'),
+    );
+    const csIntro = document.createElement('p');
+    csIntro.className = 'sub-screen-intro';
+    csIntro.textContent = 'Choisissez votre classe avant d’entrer dans le donjon.';
+
+    this.classSelectListEl = document.createElement('div');
+    this.classSelectListEl.className = 'classes-list';
+
+    this.classSelectScreenEl.append(csHead, csIntro, this.classSelectListEl);
+
+    // -------------------------------------------------------------------------
+    // ÉCRAN 3 : CLASSEMENT
+    // -------------------------------------------------------------------------
+    this.leaderboardScreenEl = document.createElement('section');
+    this.leaderboardScreenEl.id = 'leaderboard-screen';
+    this.leaderboardScreenEl.className = 'screen-panel sub-screen is-hidden';
+    this.leaderboardScreenEl.dataset['uiInteractive'] = 'true';
+
+    const lbHead = this.buildSubScreenHeader(
+      'Classement',
+      'btn-leaderboard-back',
+      () => callbacks.onOpenScreen('menu'),
+    );
+
+    this.lbSummaryEl = document.createElement('div');
+    this.lbSummaryEl.className = 'lb-summary-strip';
+
+    const lbTabs = document.createElement('div');
+    lbTabs.className = 'lb-tabs';
+    this.lbTabClassicBtn = document.createElement('button');
+    this.lbTabClassicBtn.type = 'button';
+    this.lbTabClassicBtn.id = 'btn-lb-classic';
+    this.lbTabClassicBtn.className = 'lb-tab is-active';
+    this.lbTabClassicBtn.textContent = 'Top 10 Classique';
+    this.lbTabClassicBtn.addEventListener('click', () => {
+      this.leaderboardTab = 'classic';
+      this.lbTabClassicBtn.classList.add('is-active');
+      this.lbTabDailyBtn.classList.remove('is-active');
+      if (this.lastSnapshot) this.renderLeaderboard(this.lastSnapshot.persisted);
+    });
+
+    this.lbTabDailyBtn = document.createElement('button');
+    this.lbTabDailyBtn.type = 'button';
+    this.lbTabDailyBtn.id = 'btn-lb-daily';
+    this.lbTabDailyBtn.className = 'lb-tab';
+    this.lbTabDailyBtn.textContent = 'Défis du jour';
+    this.lbTabDailyBtn.addEventListener('click', () => {
+      this.leaderboardTab = 'daily';
+      this.lbTabDailyBtn.classList.add('is-active');
+      this.lbTabClassicBtn.classList.remove('is-active');
+      if (this.lastSnapshot) this.renderLeaderboard(this.lastSnapshot.persisted);
+    });
+    lbTabs.append(this.lbTabClassicBtn, this.lbTabDailyBtn);
+
+    this.lbRowsEl = document.createElement('div');
+    this.lbRowsEl.className = 'lb-rows';
+
+    this.leaderboardScreenEl.append(lbHead, this.lbSummaryEl, lbTabs, this.lbRowsEl);
+
+    // -------------------------------------------------------------------------
+    // ÉCRAN 4 : RÉGLAGES
+    // -------------------------------------------------------------------------
+    this.settingsScreenEl = document.createElement('section');
+    this.settingsScreenEl.id = 'settings-screen';
+    this.settingsScreenEl.className = 'screen-panel sub-screen is-hidden';
+    this.settingsScreenEl.dataset['uiInteractive'] = 'true';
+
+    const setHead = this.buildSubScreenHeader(
+      'Réglages',
+      'btn-settings-back',
+      () => {
+        this.resetConfirmArmed = false;
+        callbacks.onOpenScreen('menu');
+      },
+    );
+
+    const setList = document.createElement('div');
+    setList.className = 'settings-list';
+
+    const soundRow = this.buildSettingRow(
+      'Effets sonores',
+      'Synthèse audio procédurale',
+      'btn-setting-sound',
+      'Activé',
+      () => callbacks.onToggleMute(),
+    );
+    this.settingSoundBtn = soundRow.btn;
+
+    const hapticsRow = this.buildSettingRow(
+      'Vibrations haptiques',
+      'Retours tactiles sur mobile',
+      'btn-setting-haptics',
+      'Activé',
+      () => callbacks.onToggleHaptics(),
+    );
+    this.settingHapticsBtn = hapticsRow.btn;
+
+    const rulesRow = this.buildSettingRow(
+      'Règles du jeu',
+      'Consulter le mémento visuel',
+      'btn-setting-rules',
+      'Ouvrir',
+      () => this.openRules(),
+    );
+
+    const resetRow = this.buildSettingRow(
+      'Réinitialiser les données',
+      'Efface records, classement et classes',
+      'btn-setting-reset',
+      'Effacer',
+      () => {
+        if (!this.resetConfirmArmed) {
+          this.resetConfirmArmed = true;
+          this.settingResetBtn.textContent = 'Confirmer ?';
+          this.settingResetBtn.classList.add('is-danger');
+        } else {
+          this.resetConfirmArmed = false;
+          this.settingResetBtn.textContent = 'Effacé ✓';
+          this.settingResetBtn.classList.remove('is-danger');
+          callbacks.onResetAllData();
+        }
+      },
+    );
+    this.settingResetBtn = resetRow.btn;
+
+    setList.append(soundRow.row, hapticsRow.row, rulesRow.row, resetRow.row);
+    this.settingsScreenEl.append(setHead, setList);
+
+    // -------------------------------------------------------------------------
+    // ÉCRAN 5 : JEU (PLATEAU 4x4 + HUD + OVERLAYS)
+    // -------------------------------------------------------------------------
+    this.gameScreenEl = document.createElement('div');
+    this.gameScreenEl.id = 'game-screen';
+    this.gameScreenEl.className = 'game-screen is-hidden';
+
     const header = document.createElement('header');
     header.className = 'hud-header';
 
@@ -110,65 +387,41 @@ export class ScreensView {
     const leftCluster = document.createElement('div');
     leftCluster.className = 'brand-cluster';
 
-    const title = document.createElement('h1');
+    const titleRow = document.createElement('div');
+    titleRow.className = 'game-title-row';
+
+    const menuBackBtn = document.createElement('button');
+    menuBackBtn.type = 'button';
+    menuBackBtn.id = 'btn-open-menu';
+    menuBackBtn.className = 'ink-tool-btn';
+    menuBackBtn.setAttribute('aria-label', 'Retour au menu');
+    menuBackBtn.title = 'Menu';
+    menuBackBtn.innerHTML = Icons.menu();
+    menuBackBtn.addEventListener('click', () => callbacks.onOpenScreen('menu'));
+
+    const title = document.createElement('span');
     title.className = 'brand-title';
     title.textContent = 'Fourfold';
 
-    const modeSwitch = document.createElement('div');
-    modeSwitch.className = 'mode-switch';
-    modeSwitch.setAttribute('role', 'tablist');
-    modeSwitch.setAttribute('aria-label', 'Mode de jeu');
+    titleRow.append(menuBackBtn, title);
 
-    this.modeClassicBtn = document.createElement('button');
-    this.modeClassicBtn.type = 'button';
-    this.modeClassicBtn.id = 'btn-mode-classic';
-    this.modeClassicBtn.className = 'mode-link is-active';
-    this.modeClassicBtn.setAttribute('role', 'tab');
-    this.modeClassicBtn.textContent = 'Classique';
-    this.modeClassicBtn.addEventListener('click', () =>
-      callbacks.onSelectMode('classic'),
-    );
+    const subInfo = document.createElement('div');
+    subInfo.className = 'mode-switch';
 
-    const slashSep = document.createElement('span');
-    slashSep.className = 'mode-sep';
-    slashSep.setAttribute('aria-hidden', 'true');
-    slashSep.textContent = '/';
+    this.gameModeLabelEl = document.createElement('span');
+    this.gameModeLabelEl.className = 'mode-tag-inline';
+    this.gameModeLabelEl.textContent = 'Classique';
 
-    this.modeDailyBtn = document.createElement('button');
-    this.modeDailyBtn.type = 'button';
-    this.modeDailyBtn.id = 'btn-mode-daily';
-    this.modeDailyBtn.className = 'mode-link';
-    this.modeDailyBtn.setAttribute('role', 'tab');
+    const dotSep = document.createElement('span');
+    dotSep.className = 'mode-sep';
+    dotSep.textContent = '·';
 
-    const dailyText = document.createElement('span');
-    dailyText.textContent = 'Jour';
-    this.dailyDoneMark = document.createElement('span');
-    this.dailyDoneMark.className = 'daily-done-mark';
-    this.modeDailyBtn.append(dailyText, this.dailyDoneMark);
-    this.modeDailyBtn.addEventListener('click', () =>
-      callbacks.onSelectMode('daily'),
-    );
+    this.gameClassLabelEl = document.createElement('span');
+    this.gameClassLabelEl.className = 'class-link';
+    this.gameClassLabelEl.textContent = 'Chevalier';
 
-    const sep2 = document.createElement('span');
-    sep2.className = 'mode-sep';
-    sep2.setAttribute('aria-hidden', 'true');
-    sep2.textContent = '·';
-
-    this.classBtn = document.createElement('button');
-    this.classBtn.type = 'button';
-    this.classBtn.id = 'btn-open-classes';
-    this.classBtn.className = 'mode-link class-link';
-    this.classBtn.textContent = 'Chevalier';
-    this.classBtn.addEventListener('click', () => this.openClasses());
-
-    modeSwitch.append(
-      this.modeClassicBtn,
-      slashSep,
-      this.modeDailyBtn,
-      sep2,
-      this.classBtn,
-    );
-    leftCluster.append(title, modeSwitch);
+    subInfo.append(this.gameModeLabelEl, dotSep, this.gameClassLabelEl);
+    leftCluster.append(titleRow, subInfo);
 
     const rightCluster = document.createElement('div');
     rightCluster.className = 'score-cluster';
@@ -198,7 +451,7 @@ export class ScreensView {
 
     this.metaLineEl = document.createElement('span');
     this.metaLineEl.className = 'meta-line tabular';
-    this.metaLineEl.textContent = 'Record 0';
+    this.metaLineEl.textContent = 'Escalier 0/15';
 
     const toolsBtns = document.createElement('div');
     toolsBtns.className = 'tool-btn-group';
@@ -207,7 +460,7 @@ export class ScreensView {
     resetBtn.type = 'button';
     resetBtn.id = 'btn-quick-reset';
     resetBtn.className = 'ink-tool-btn';
-    resetBtn.setAttribute('aria-label', 'Nouvelle partie');
+    resetBtn.setAttribute('aria-label', 'Recommencer');
     resetBtn.title = 'Recommencer';
     resetBtn.innerHTML = Icons.restart();
     resetBtn.addEventListener('click', () => callbacks.onRestart());
@@ -240,16 +493,13 @@ export class ScreensView {
 
     header.append(topStrip, this.sealsStripEl);
 
-    // -------------------------------------------------------------------------
-    // 2. ZONE CENTRALE : PLATEAU 4x4, CHOIX DE SCEAU & CARTE GAME OVER
-    // -------------------------------------------------------------------------
     const mainArea = document.createElement('main');
     mainArea.className = 'arena-area';
 
     this.boardMountEl = document.createElement('div');
     this.boardMountEl.className = 'board-mount';
 
-    // Overlay choix de Sceau (1 parmi 2 entre les étages)
+    // Overlay choix de Sceau
     this.sealOverlay = document.createElement('div');
     this.sealOverlay.id = 'seal-overlay';
     this.sealOverlay.className = 'gameover-overlay is-hidden';
@@ -341,16 +591,20 @@ export class ScreensView {
       });
     });
 
+    const goMenuLink = document.createElement('button');
+    goMenuLink.type = 'button';
+    goMenuLink.id = 'btn-gameover-menu';
+    goMenuLink.className = 'go-menu-link';
+    goMenuLink.textContent = 'Retour au menu';
+    goMenuLink.addEventListener('click', () => callbacks.onOpenScreen('menu'));
+
     goActions.append(replayBtn, this.shareBtn);
-    printedCard.append(stamp, this.goNoteEl, goStats, goActions);
+    printedCard.append(stamp, this.goNoteEl, goStats, goActions, goMenuLink);
     this.gameOverOverlay.appendChild(printedCard);
 
     this.boardMountEl.append(this.sealOverlay, this.gameOverOverlay);
     mainArea.appendChild(this.boardMountEl);
 
-    // -------------------------------------------------------------------------
-    // 3. ZONE INFÉRIEURE : DEUX JAUGES SEGMENTÉES EN CRANS PHYSIQUES
-    // -------------------------------------------------------------------------
     const footer = document.createElement('footer');
     footer.className = 'vitals-footer';
 
@@ -400,23 +654,74 @@ export class ScreensView {
     shieldBlock.append(shieldHead, shieldSegs);
 
     footer.append(this.hpBlockEl, shieldBlock);
+    this.gameScreenEl.append(header, mainArea, footer);
 
-    // -------------------------------------------------------------------------
-    // 4. MODALES IMPRIMÉES (Règles & Pions)
-    // -------------------------------------------------------------------------
+    // Modale Règles (accessible depuis Réglages et depuis le jeu)
     this.rulesModalBackdrop = this.buildRulesModal();
-    const classesModal = this.buildClassesModal();
-    this.classesModalBackdrop = classesModal.backdrop;
-    this.classesListEl = classesModal.listEl;
 
     this.rootEl.append(
-      header,
-      mainArea,
-      footer,
+      this.menuScreenEl,
+      this.classSelectScreenEl,
+      this.leaderboardScreenEl,
+      this.settingsScreenEl,
+      this.gameScreenEl,
       this.rulesModalBackdrop,
-      this.classesModalBackdrop,
     );
     container.appendChild(this.rootEl);
+  }
+
+  private lastSnapshot: HudSnapshot | null = null;
+
+  private buildSubScreenHeader(
+    titleText: string,
+    backId: string,
+    onBack: () => void,
+  ): HTMLDivElement {
+    const head = document.createElement('div');
+    head.className = 'sub-screen-head';
+
+    const backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.id = backId;
+    backBtn.className = 'sub-back-btn';
+    backBtn.textContent = '← Menu';
+    backBtn.addEventListener('click', onBack);
+
+    const title = document.createElement('h2');
+    title.className = 'sub-screen-title';
+    title.textContent = titleText;
+
+    head.append(backBtn, title);
+    return head;
+  }
+
+  private buildSettingRow(
+    title: string,
+    desc: string,
+    btnId: string,
+    initialBtnText: string,
+    onClick: () => void,
+  ): { readonly row: HTMLDivElement; readonly btn: HTMLButtonElement } {
+    const row = document.createElement('div');
+    row.className = 'setting-row';
+
+    const copy = document.createElement('div');
+    copy.className = 'setting-copy';
+    const strong = document.createElement('strong');
+    strong.textContent = title;
+    const p = document.createElement('p');
+    p.textContent = desc;
+    copy.append(strong, p);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = btnId;
+    btn.className = 'setting-toggle-btn';
+    btn.textContent = initialBtnText;
+    btn.addEventListener('click', onClick);
+
+    row.append(copy, btn);
+    return { row, btn };
   }
 
   private rebuildHpNotches(maxHp: number): void {
@@ -478,25 +783,25 @@ export class ScreensView {
         iconHtml: Icons.hero('knight'),
         toneClass: 'rule-stamp-hero',
         heading: 'Glissez ou permutez',
-        desc: 'Déplacez le pion noir d’1 case. Quand sa barre dorée est pleine, tapez sur le Héros pour permuter sans combat.',
+        desc: 'Déplacez le pion noir d’1 case. Barre dorée pleine : tapez le Héros pour permuter sans combat.',
+      },
+      {
+        iconHtml: Icons.stairs(),
+        toneClass: 'rule-stamp-stairs',
+        heading: 'Escaliers & Sceaux',
+        desc: 'Après 15 tours à l’étage, un Escalier apparaît : touchez-le pour descendre et choisir 1 Sceau passif.',
       },
       {
         iconHtml: Icons.monster('guardian'),
         toneClass: 'rule-stamp-guardian',
-        heading: 'Gardiens & Sceaux',
-        desc: 'Choisissez 1 Sceau passif à chaque étage. Aux étages pairs, vaincre le Gardien couronné recharge +3 Bouclier.',
-      },
-      {
-        iconHtml: Icons.chest(false),
-        toneClass: 'rule-stamp-chest',
-        heading: 'Coffres & Autels',
-        desc: 'Étage 2+ : Coffres scellés (trésor ou Mimic, observez la serrure). Étage 3+ : l’Autel sacrifie 2 PV pour changer la ligne en Or.',
+        heading: 'Gardiens, Coffres & Autels',
+        desc: 'Aux étages pairs, le Gardien recharge +3 Bouclier. Coffres (Ét. 2+) et Autels de Sang (Ét. 3+).',
       },
       {
         iconHtml: Icons.bomb(),
         toneClass: 'rule-stamp-bomb',
         heading: 'Bombes & Pièges',
-        desc: 'La Bombe transmute monstres et pièges en Or. Les pics alternent chaque tour (+25 pts une fois rétractés).',
+        desc: 'La Bombe transmute monstres et pièges en Or. Les pics alternent chaque tour (+25 pts rétractés).',
       },
     ];
 
@@ -524,7 +829,7 @@ export class ScreensView {
     gotItBtn.type = 'button';
     gotItBtn.id = 'btn-got-it-rules';
     gotItBtn.className = 'btn-ink-solid rules-confirm-btn';
-    gotItBtn.textContent = 'Reprendre la partie';
+    gotItBtn.textContent = 'Compris';
     gotItBtn.addEventListener('click', () => this.closeRules());
 
     sheet.append(head, list, gotItBtn);
@@ -532,62 +837,11 @@ export class ScreensView {
     return backdrop;
   }
 
-  private buildClassesModal(): {
-    readonly backdrop: HTMLDivElement;
-    readonly listEl: HTMLDivElement;
-  } {
-    const backdrop = document.createElement('div');
-    backdrop.id = 'classes-modal';
-    backdrop.className = 'modal-backdrop is-hidden';
-    backdrop.dataset['uiInteractive'] = 'true';
-    backdrop.addEventListener('click', (e) => {
-      if (e.target === backdrop) {
-        this.closeClasses();
-      }
-    });
-
-    const sheet = document.createElement('div');
-    sheet.className = 'modal-sheet';
-    sheet.setAttribute('role', 'dialog');
-    sheet.setAttribute('aria-modal', 'true');
-    sheet.setAttribute('aria-labelledby', 'classes-modal-title');
-
-    const head = document.createElement('div');
-    head.className = 'modal-head';
-    const title = document.createElement('h2');
-    title.id = 'classes-modal-title';
-    title.className = 'modal-title';
-    title.textContent = 'Pions du Donjon';
-
-    const closeBtn = document.createElement('button');
-    closeBtn.type = 'button';
-    closeBtn.id = 'btn-close-classes';
-    closeBtn.className = 'ink-tool-btn';
-    closeBtn.setAttribute('aria-label', 'Fermer les pions');
-    closeBtn.textContent = '✕';
-    closeBtn.addEventListener('click', () => this.closeClasses());
-    head.append(title, closeBtn);
-
-    const listEl = document.createElement('div');
-    listEl.className = 'classes-list';
-
-    sheet.append(head, listEl);
-    backdrop.appendChild(sheet);
-    return { backdrop, listEl };
-  }
-
-  public isAnyModalOpen(): boolean {
-    return this.rulesOpen || this.classesOpen;
-  }
-
-  public closeAllModals(): void {
-    this.closeRules();
-    this.closeClasses();
+  public isRulesOpen(): boolean {
+    return this.rulesOpen;
   }
 
   public openRules(): void {
-    this.classesOpen = false;
-    this.classesModalBackdrop.classList.add('is-hidden');
     this.rulesOpen = true;
     this.rulesModalBackdrop.classList.remove('is-hidden');
   }
@@ -595,18 +849,6 @@ export class ScreensView {
   public closeRules(): void {
     this.rulesOpen = false;
     this.rulesModalBackdrop.classList.add('is-hidden');
-  }
-
-  public openClasses(): void {
-    this.rulesOpen = false;
-    this.rulesModalBackdrop.classList.add('is-hidden');
-    this.classesOpen = true;
-    this.classesModalBackdrop.classList.remove('is-hidden');
-  }
-
-  public closeClasses(): void {
-    this.classesOpen = false;
-    this.classesModalBackdrop.classList.add('is-hidden');
   }
 
   private flashShareCopied(): void {
@@ -620,24 +862,22 @@ export class ScreensView {
     }, 1800);
   }
 
-  private renderClassesList(
-    activeClass: HeroClassId,
+  private renderClassSelectList(
     unlockedClasses: readonly HeroClassId[],
-    isDailyMode: boolean,
+    selectedClass: HeroClassId,
   ): void {
-    this.classesListEl.replaceChildren();
+    this.classSelectListEl.replaceChildren();
     const order: readonly HeroClassId[] = ['knight', 'alchemist', 'artificer'];
 
     for (const classId of order) {
       const def = HERO_CLASS_CATALOG[classId];
       const unlocked = unlockedClasses.includes(classId);
-      const selected = activeClass === classId;
 
       const card = document.createElement('button');
       card.type = 'button';
-      card.id = `btn-class-${classId}`;
-      card.className = `class-option-card ${selected ? 'is-selected' : ''} ${unlocked ? '' : 'is-locked'}`;
-      card.disabled = !unlocked || isDailyMode;
+      card.id = `btn-start-class-${classId}`;
+      card.className = `class-option-card ${unlocked && selectedClass === classId ? 'is-selected' : ''} ${unlocked ? '' : 'is-locked'}`;
+      card.disabled = !unlocked;
 
       const stamp = document.createElement('div');
       stamp.className = 'rule-stamp rule-stamp-hero';
@@ -651,13 +891,7 @@ export class ScreensView {
       nameEl.textContent = def.name;
       const stateEl = document.createElement('span');
       stateEl.className = 'class-option-status';
-      stateEl.textContent = selected
-        ? 'Actif'
-        : unlocked
-          ? isDailyMode
-            ? 'Classique'
-            : 'Choisir'
-          : 'Verrouillé';
+      stateEl.textContent = unlocked ? 'Jouer →' : 'Verrouillé';
       titleRow.append(nameEl, stateEl);
 
       const desc = document.createElement('p');
@@ -666,14 +900,80 @@ export class ScreensView {
       info.append(titleRow, desc);
       card.append(stamp, info);
 
-      if (unlocked && !isDailyMode) {
+      if (unlocked) {
         card.addEventListener('click', () => {
-          this.callbacks.onSelectClass(classId);
-          this.closeClasses();
+          this.callbacks.onStartNewGameWithClass(classId);
         });
       }
 
-      this.classesListEl.appendChild(card);
+      this.classSelectListEl.appendChild(card);
+    }
+  }
+
+  private renderLeaderboard(persisted: PersistedData): void {
+    this.lbSummaryEl.replaceChildren();
+    const makeSum = (val: string, lbl: string): HTMLDivElement => {
+      const box = document.createElement('div');
+      box.className = 'lb-sum-box';
+      box.innerHTML = `<span class="lb-sum-val tabular">${val}</span><span class="lb-sum-lbl">${lbl}</span>`;
+      return box;
+    };
+    this.lbSummaryEl.append(
+      makeSum(formatNumberFr(persisted.bestScore), 'Record'),
+      makeSum(`Ét. ${persisted.bestFloor}`, 'Profondeur'),
+      makeSum(String(persisted.gamesPlayed), 'Parties'),
+    );
+
+    this.lbRowsEl.replaceChildren();
+
+    if (this.leaderboardTab === 'classic') {
+      const entries: readonly LeaderboardEntry[] = persisted.leaderboard;
+      if (entries.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'lb-empty';
+        empty.textContent = 'Aucune partie classique terminée pour le moment.';
+        this.lbRowsEl.appendChild(empty);
+        return;
+      }
+      entries.forEach((entry, index) => {
+        const row = document.createElement('div');
+        row.className = 'lb-row';
+        row.innerHTML = `
+          <span class="lb-rank tabular">#${index + 1}</span>
+          <span class="lb-main">
+            <strong class="tabular">${formatNumberFr(entry.score)} pts</strong>
+            <small>${HERO_CLASS_CATALOG[entry.heroClass].name} · ${entry.date}</small>
+          </span>
+          <span class="lb-floor tabular">Ét. ${entry.floor}</span>
+        `;
+        this.lbRowsEl.appendChild(row);
+      });
+    } else {
+      const dailies = Object.values(persisted.dailyRecords)
+        .filter((r) => r.completed)
+        .sort((a, b) => b.date.localeCompare(a.date))
+        .slice(0, 12);
+
+      if (dailies.length === 0) {
+        const empty = document.createElement('p');
+        empty.className = 'lb-empty';
+        empty.textContent = 'Aucun Défi du jour terminé pour le moment.';
+        this.lbRowsEl.appendChild(empty);
+        return;
+      }
+      for (const rec of dailies) {
+        const row = document.createElement('div');
+        row.className = 'lb-row';
+        row.innerHTML = `
+          <span class="lb-rank">✓</span>
+          <span class="lb-main">
+            <strong class="tabular">${formatNumberFr(rec.officialScore)} pts</strong>
+            <small>Défi ${rec.date}</small>
+          </span>
+          <span class="lb-floor tabular">Ét. ${rec.officialFloor}</span>
+        `;
+        this.lbRowsEl.appendChild(row);
+      }
     }
   }
 
@@ -719,33 +1019,87 @@ export class ScreensView {
     }
   }
 
-  /** Synchronise le HUD, les Sceaux actifs, la sélection de Sceau, les jauges et Game Over */
+  /** Synchronise l'écran actif et tous les états de l'interface */
   public render(snapshot: HudSnapshot): void {
+    this.lastSnapshot = snapshot;
     const {
+      activeScreen,
       state,
-      bestClassicScore,
+      persisted,
+      hasContinuableRun,
+      continueSummary,
       todaySeed,
       todayDailyRecord,
       isOfficialDailyAttempt,
-      unlockedClasses,
       swapArmed,
       muted,
+      hapticsEnabled,
     } = snapshot;
 
+    // Affiche uniquement l'écran actif
+    this.menuScreenEl.classList.toggle('is-hidden', activeScreen !== 'menu');
+    this.classSelectScreenEl.classList.toggle(
+      'is-hidden',
+      activeScreen !== 'class-select',
+    );
+    this.leaderboardScreenEl.classList.toggle(
+      'is-hidden',
+      activeScreen !== 'leaderboard',
+    );
+    this.settingsScreenEl.classList.toggle(
+      'is-hidden',
+      activeScreen !== 'settings',
+    );
+    this.gameScreenEl.classList.toggle('is-hidden', activeScreen !== 'game');
+
+    // 1. Menu Principal
+    this.menuContinueBtn.disabled = !hasContinuableRun;
+    this.menuContinueBtn.classList.toggle('is-disabled', !hasContinuableRun);
+    this.menuContinueSubEl.textContent = hasContinuableRun
+      ? continueSummary
+      : 'Aucune partie en cours';
+
+    if (todayDailyRecord?.completed) {
+      this.menuDailySubEl.textContent = `${todaySeed} · ✓ ${formatNumberFr(todayDailyRecord.officialScore)} pts`;
+    } else {
+      this.menuDailySubEl.textContent = `${todaySeed} · Essai officiel`;
+    }
+
+    // 2. Sélection de classe
+    if (activeScreen === 'class-select') {
+      this.renderClassSelectList(
+        persisted.unlockedClasses,
+        persisted.selectedClass,
+      );
+    }
+
+    // 3. Classement
+    if (activeScreen === 'leaderboard') {
+      this.renderLeaderboard(persisted);
+    }
+
+    // 4. Réglages
+    this.settingSoundBtn.textContent = muted ? 'Coupé' : 'Activé';
+    this.settingSoundBtn.classList.toggle('is-off', muted);
+    this.settingHapticsBtn.textContent = hapticsEnabled ? 'Activé' : 'Coupé';
+    this.settingHapticsBtn.classList.toggle('is-off', !hapticsEnabled);
+    if (activeScreen !== 'settings' && this.resetConfirmArmed) {
+      this.resetConfirmArmed = false;
+      this.settingResetBtn.textContent = 'Effacer';
+      this.settingResetBtn.classList.remove('is-danger');
+    }
+
+    // 5. HUD en jeu
     this.muteBtn.innerHTML = muted ? Icons.soundOff() : Icons.soundOn();
     this.muteBtn.classList.toggle('is-muted', muted);
 
     const isDaily = state.mode === 'daily';
-    this.modeClassicBtn.classList.toggle('is-active', !isDaily);
-    this.modeClassicBtn.setAttribute('aria-selected', String(!isDaily));
-    this.modeDailyBtn.classList.toggle('is-active', isDaily);
-    this.modeDailyBtn.setAttribute('aria-selected', String(isDaily));
-
-    const dailyDone = Boolean(todayDailyRecord?.completed);
-    this.dailyDoneMark.textContent = dailyDone ? ' ✓' : '';
-
-    this.classBtn.textContent = HERO_CLASS_CATALOG[state.heroClass].name;
-    this.classBtn.classList.toggle('is-locked-daily', isDaily);
+    this.gameModeLabelEl.textContent = isDaily
+      ? todayDailyRecord?.completed && !isOfficialDailyAttempt
+        ? 'Jour (Entraînement)'
+        : 'Défi du jour'
+      : 'Classique';
+    this.gameClassLabelEl.textContent = HERO_CLASS_CATALOG[state.heroClass].name;
 
     this.scoreValueEl.textContent = formatNumberFr(state.score);
     this.floorValueEl.textContent = `Ét. ${state.floor}`;
@@ -769,19 +1123,15 @@ export class ScreensView {
       this.metaLineEl.classList.add('is-swap-hint');
     } else {
       this.metaLineEl.classList.remove('is-swap-hint');
-      if (isDaily) {
-        if (todayDailyRecord?.completed && !isOfficialDailyAttempt) {
-          this.metaLineEl.textContent = `${todaySeed} · Entraînement (${formatNumberFr(todayDailyRecord.officialScore)})`;
-        } else {
-          this.metaLineEl.textContent = `Défi ${todaySeed}`;
-        }
+      if (state.stairsSpawnedOnFloor) {
+        this.metaLineEl.textContent = `Escalier ↓${state.floor + 1} présent`;
       } else {
-        const liveBest = Math.max(bestClassicScore, state.score);
-        this.metaLineEl.textContent = `Record ${formatNumberFr(liveBest)}`;
+        const remaining = Math.max(0, TURNS_PER_FLOOR - state.floorTurn);
+        this.metaLineEl.textContent = `Escalier dans ${remaining} t.`;
       }
     }
 
-    // Tampons Sceaux actifs (affichés uniquement si au moins 1 Sceau est acquis)
+    // Tampons Sceaux actifs
     const sealsKey = state.seals.join(',');
     if (sealsKey !== this.renderedSealsKey) {
       this.renderedSealsKey = sealsKey;
@@ -801,7 +1151,7 @@ export class ScreensView {
       }
     }
 
-    // Jauges crans physiques PV (adapté à maxHp de la classe : 8, 9 ou 10)
+    // Jauges crans physiques PV & Bouclier
     if (state.maxHp !== this.currentMaxHp) {
       this.rebuildHpNotches(state.maxHp);
     }
@@ -819,10 +1169,7 @@ export class ScreensView {
       this.shieldNotches[i]?.classList.toggle('is-filled', i < state.shield);
     }
 
-    // Modale Pions mise à jour
-    this.renderClassesList(state.heroClass, unlockedClasses, isDaily);
-
-    // Overlay choix de Sceau entre étages
+    // Overlay choix de Sceau
     this.renderSealDraftOverlay(state);
 
     // Overlay Game Over
@@ -839,7 +1186,7 @@ export class ScreensView {
       } else if (snapshot.isNewBestClassic) {
         this.goNoteEl.textContent = 'Nouveau record personnel';
       } else {
-        this.goNoteEl.textContent = `${HERO_CLASS_CATALOG[state.heroClass].name} · Record ${formatNumberFr(bestClassicScore)} pts`;
+        this.goNoteEl.textContent = `${HERO_CLASS_CATALOG[state.heroClass].name} · Record ${formatNumberFr(persisted.bestScore)} pts`;
       }
     } else {
       this.gameOverOverlay.classList.add('is-hidden');

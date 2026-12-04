@@ -8,19 +8,23 @@ import {
   formatShareSummary,
 } from './engine/grid';
 import { getDailySeedFromDate } from './engine/prng';
-import type {
-  Direction,
-  GameMode,
-  GameState,
-  HeroClassId,
-  MoveResult,
-  SealId,
+import {
+  HERO_CLASS_CATALOG,
+  type Direction,
+  type GameState,
+  type HeroClassId,
+  type MoveResult,
+  type SealId,
 } from './engine/types';
 import { HapticsService } from './services/haptics';
 import { StorageService } from './services/storage';
 import { InputController } from './ui/input';
 import { BoardRenderer } from './ui/renderer';
-import { ScreensView } from './ui/screens';
+import { ScreensView, type ActiveScreen } from './ui/screens';
+
+function formatNumberFr(value: number): string {
+  return value.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
+}
 
 class FourfoldApp {
   private readonly storage = new StorageService();
@@ -29,6 +33,7 @@ class FourfoldApp {
   private readonly screens: ScreensView;
   private readonly renderer: BoardRenderer;
 
+  private activeScreen: ActiveScreen = 'menu';
   private state: GameState;
   private swapArmed = false;
   private isOfficialDailyAttempt = false;
@@ -42,21 +47,35 @@ class FourfoldApp {
 
   constructor(mountEl: HTMLElement) {
     this.sound = new SoundEngine(this.storage.isMuted());
+    this.haptics.setEnabled(this.storage.isHapticsEnabled());
 
     this.screens = new ScreensView(mountEl, {
-      onSelectMode: (mode) => this.switchMode(mode),
-      onSelectClass: (heroClass) => this.selectHeroClass(heroClass),
+      onContinue: () => this.continueActiveRun(),
+      onStartNewGameWithClass: (heroClass) =>
+        this.startNewClassicRun(heroClass),
+      onStartDaily: () => this.startOrResumeDailyRun(),
+      onOpenScreen: (screen) => this.openScreen(screen),
       onChooseSeal: (sealId) => this.handleChooseSeal(sealId),
       onRestart: () => this.restartCurrentMode(),
       onToggleMute: () => this.toggleMute(),
+      onToggleHaptics: () => this.toggleHaptics(),
+      onResetAllData: () => this.resetAllData(),
       onShare: () => this.shareRunSummary(),
     });
 
     this.renderer = new BoardRenderer(this.screens.boardMountEl);
 
-    // Restaure ou démarre immédiatement une grille jouable dès la première seconde
-    const initialMode = this.storage.getData().lastMode;
-    this.state = this.loadOrCreateModeState(initialMode, false);
+    // Prépare un état initial sans écraser une sauvegarde existante, et ouvre sur le Menu Principal
+    const restored = this.findContinuableRun();
+    if (restored) {
+      this.state = restored.state;
+      this.isOfficialDailyAttempt = restored.isOfficialDaily;
+    } else {
+      this.state = createInitialGameState({
+        mode: 'classic',
+        heroClass: this.storage.getData().selectedClass,
+      });
+    }
     this.renderer.renderInitial(this.state);
     this.syncHud();
 
@@ -67,90 +86,106 @@ class FourfoldApp {
         onDirection: (dir) => this.handleMove(dir),
         onHeroTap: () => this.handleHeroTap(),
         onFirstGesture: () => this.sound.unlock(),
-        onPressStart: () => this.renderer.setHeroPressed(true),
+        onPressStart: () => {
+          if (this.activeScreen === 'game') {
+            this.renderer.setHeroPressed(true);
+          }
+        },
         onPressEnd: () => this.renderer.setHeroPressed(false),
         onQuickRestart: () => this.restartCurrentMode(),
-        onCloseModal: () => this.screens.closeAllModals(),
+        onCloseModal: () => {
+          if (this.screens.isRulesOpen()) {
+            this.screens.closeRules();
+          } else if (this.activeScreen !== 'menu' && this.activeScreen !== 'game') {
+            this.openScreen('menu');
+          }
+        },
         getHeroPos: () => this.state.heroPos,
         isModalOpen: () =>
-          this.screens.isAnyModalOpen() ||
+          this.activeScreen !== 'game' ||
+          this.screens.isRulesOpen() ||
           this.state.pendingSealChoices !== null,
-        isGameOver: () => this.state.isGameOver,
+        isGameOver: () =>
+          this.activeScreen !== 'game' || this.state.isGameOver,
       },
     );
   }
 
-  private loadOrCreateModeState(
-    mode: GameMode,
-    forceFresh: boolean,
-  ): GameState {
+  /** Cherche une partie en cours (Classique ou Défi du jour d'aujourd'hui) */
+  private findContinuableRun(): {
+    readonly state: GameState;
+    readonly isOfficialDaily: boolean;
+  } | null {
     const saved = this.storage.getData();
     const today = getDailySeedFromDate();
-    this.swapArmed = false;
-    this.lastRunFlags = {
-      isNewBestClassic: false,
-      lockedOfficialDaily: false,
-    };
 
-    if (mode === 'classic') {
-      this.isOfficialDailyAttempt = false;
-      if (
-        !forceFresh &&
-        saved.activeClassicState !== null &&
-        !saved.activeClassicState.isGameOver
-      ) {
-        return saved.activeClassicState;
-      }
-      const fresh = createInitialGameState({
-        mode: 'classic',
-        heroClass: saved.selectedClass,
-      });
-      this.storage.saveActiveClassic(fresh);
-      return fresh;
+    if (
+      saved.lastMode === 'daily' &&
+      saved.activeDailySession !== null &&
+      saved.activeDailySession.date === today &&
+      !saved.activeDailySession.state.isGameOver
+    ) {
+      return {
+        state: saved.activeDailySession.state,
+        isOfficialDaily: saved.activeDailySession.isOfficialAttempt,
+      };
     }
 
-    // Mode Défi du Jour (Daily Run)
-    const todayRecord = this.storage.getDailyRecord(today);
+    if (
+      saved.activeClassicState !== null &&
+      !saved.activeClassicState.isGameOver
+    ) {
+      return {
+        state: saved.activeClassicState,
+        isOfficialDaily: false,
+      };
+    }
 
     if (
       saved.activeDailySession !== null &&
       saved.activeDailySession.date === today &&
-      !saved.activeDailySession.state.isGameOver &&
-      (!forceFresh || saved.activeDailySession.isOfficialAttempt)
+      !saved.activeDailySession.state.isGameOver
     ) {
-      this.isOfficialDailyAttempt = saved.activeDailySession.isOfficialAttempt;
-      return saved.activeDailySession.state;
+      return {
+        state: saved.activeDailySession.state,
+        isOfficialDaily: saved.activeDailySession.isOfficialAttempt,
+      };
     }
 
-    this.isOfficialDailyAttempt = !todayRecord?.completed;
-    const dailyFresh = createInitialGameState({
-      mode: 'daily',
-      dailySeed: today,
-    });
-    this.storage.saveActiveDaily({
-      date: today,
-      isOfficialAttempt: this.isOfficialDailyAttempt,
-      state: dailyFresh,
-    });
-    return dailyFresh;
+    return null;
   }
 
-  private switchMode(mode: GameMode): void {
-    if (this.state.mode === mode && !this.state.isGameOver) {
+  private openScreen(screen: ActiveScreen): void {
+    this.sound.playUiTap();
+    this.haptics.light();
+    this.swapArmed = false;
+    this.renderer.setSwapArmed(false);
+    this.activeScreen = screen;
+    this.syncHud();
+  }
+
+  private continueActiveRun(): void {
+    const found = this.findContinuableRun();
+    if (!found) {
       return;
     }
     this.sound.playUiTap();
     this.haptics.light();
-    this.storage.setLastMode(mode);
-
-    this.state = this.loadOrCreateModeState(mode, false);
+    this.swapArmed = false;
+    this.state = found.state;
+    this.isOfficialDailyAttempt = found.isOfficialDaily;
+    this.lastRunFlags = {
+      isNewBestClassic: false,
+      lockedOfficialDaily: false,
+    };
+    this.activeScreen = 'game';
     this.renderer.renderInitial(this.state);
     this.syncHud();
   }
 
-  private selectHeroClass(heroClass: HeroClassId): void {
+  private startNewClassicRun(heroClass: HeroClassId): void {
     this.sound.playUiTap();
-    this.haptics.light();
+    this.haptics.medium();
     this.storage.setSelectedClass(heroClass);
     this.storage.setLastMode('classic');
 
@@ -165,6 +200,46 @@ class FourfoldApp {
       heroClass,
     });
     this.storage.saveActiveClassic(this.state);
+    this.activeScreen = 'game';
+    this.renderer.renderInitial(this.state);
+    this.syncHud();
+  }
+
+  private startOrResumeDailyRun(): void {
+    this.sound.playUiTap();
+    this.haptics.medium();
+    this.storage.setLastMode('daily');
+    this.swapArmed = false;
+    this.lastRunFlags = {
+      isNewBestClassic: false,
+      lockedOfficialDaily: false,
+    };
+
+    const today = getDailySeedFromDate();
+    const saved = this.storage.getData();
+    const todayRecord = this.storage.getDailyRecord(today);
+
+    if (
+      saved.activeDailySession !== null &&
+      saved.activeDailySession.date === today &&
+      !saved.activeDailySession.state.isGameOver
+    ) {
+      this.state = saved.activeDailySession.state;
+      this.isOfficialDailyAttempt = saved.activeDailySession.isOfficialAttempt;
+    } else {
+      this.isOfficialDailyAttempt = !todayRecord?.completed;
+      this.state = createInitialGameState({
+        mode: 'daily',
+        dailySeed: today,
+      });
+      this.storage.saveActiveDaily({
+        date: today,
+        isOfficialAttempt: this.isOfficialDailyAttempt,
+        state: this.state,
+      });
+    }
+
+    this.activeScreen = 'game';
     this.renderer.renderInitial(this.state);
     this.syncHud();
   }
@@ -183,6 +258,7 @@ class FourfoldApp {
 
   private handleHeroTap(): void {
     if (
+      this.activeScreen !== 'game' ||
       this.state.isGameOver ||
       this.state.pendingSealChoices !== null ||
       this.state.heroCharge < this.state.maxHeroCharge
@@ -230,14 +306,14 @@ class FourfoldApp {
         isNewBestClassic: false,
         lockedOfficialDaily: false,
       };
-      const selectedClass = this.storage.getData().selectedClass;
       this.state = createInitialGameState({
         mode: 'classic',
-        heroClass: selectedClass,
+        heroClass: this.state.heroClass,
       });
       this.storage.saveActiveClassic(this.state);
     }
 
+    this.activeScreen = 'game';
     this.renderer.renderInitial(this.state);
     this.syncHud();
   }
@@ -245,6 +321,25 @@ class FourfoldApp {
   private toggleMute(): void {
     const muted = this.sound.toggleMute();
     this.storage.setMuted(muted);
+    this.syncHud();
+  }
+
+  private toggleHaptics(): void {
+    const next = !this.haptics.isEnabled();
+    this.haptics.setEnabled(next);
+    this.storage.setHapticsEnabled(next);
+    this.sound.playUiTap();
+    if (next) {
+      this.haptics.medium();
+    }
+    this.syncHud();
+  }
+
+  private resetAllData(): void {
+    this.sound.playUiTap();
+    this.storage.resetAllData();
+    this.state = createInitialGameState({ mode: 'classic', heroClass: 'knight' });
+    this.renderer.renderInitial(this.state);
     this.syncHud();
   }
 
@@ -261,7 +356,7 @@ class FourfoldApp {
   }
 
   private handleMove(direction: Direction): void {
-    if (this.state.pendingSealChoices !== null) {
+    if (this.activeScreen !== 'game' || this.state.pendingSealChoices !== null) {
       return;
     }
 
@@ -372,28 +467,42 @@ class FourfoldApp {
         this.sound.playAltar();
         this.haptics.heavy();
         break;
+      case 'stairs':
+        this.sound.playFloorUp();
+        this.haptics.medium();
+        break;
       case 'hero':
         break;
-    }
-
-    if (result.floorAfter > result.floorBefore) {
-      this.sound.playFloorUp();
     }
   }
 
   private syncHud(): void {
     const today = getDailySeedFromDate();
     const persisted = this.storage.getData();
+    const continuable = this.findContinuableRun();
+
+    let continueSummary = '';
+    if (continuable) {
+      const s = continuable.state;
+      const label =
+        s.mode === 'daily'
+          ? 'Défi du jour'
+          : HERO_CLASS_CATALOG[s.heroClass].name;
+      continueSummary = `${label} · Ét. ${s.floor} · ${formatNumberFr(s.score)} pts`;
+    }
 
     this.screens.render({
+      activeScreen: this.activeScreen,
       state: this.state,
-      bestClassicScore: persisted.bestScore,
+      persisted,
+      hasContinuableRun: continuable !== null,
+      continueSummary,
       todaySeed: today,
       todayDailyRecord: this.storage.getDailyRecord(today),
       isOfficialDailyAttempt: this.isOfficialDailyAttempt,
-      unlockedClasses: persisted.unlockedClasses,
       swapArmed: this.swapArmed,
       muted: this.sound.isMuted(),
+      hapticsEnabled: this.haptics.isEnabled(),
       isNewBestClassic: this.lastRunFlags.isNewBestClassic,
       lockedOfficialDaily: this.lastRunFlags.lockedOfficialDaily,
     });
@@ -430,7 +539,7 @@ class FourfoldApp {
         await navigator.clipboard.writeText(summary);
         return true;
       } catch {
-        // Repli DOM classique ci-dessous
+        // Repli DOM
       }
     }
 
@@ -451,7 +560,6 @@ class FourfoldApp {
   }
 }
 
-// Verrouillage préventif du zoom pincement iOS Safari
 document.addEventListener(
   'gesturestart',
   (e) => {

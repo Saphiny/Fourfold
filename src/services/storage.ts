@@ -1,6 +1,8 @@
+import { getDailySeedFromDate } from '../engine/prng';
 import type { DailySeed, GameMode, GameState, HeroClassId } from '../engine/types';
 
 const STORAGE_KEY = 'fourfold.save.v1';
+const MAX_LEADERBOARD_ENTRIES = 10;
 
 export interface DailyRunRecord {
   readonly date: DailySeed;
@@ -8,6 +10,14 @@ export interface DailyRunRecord {
   readonly officialScore: number;
   readonly officialFloor: number;
   readonly attempts: number;
+}
+
+export interface LeaderboardEntry {
+  readonly score: number;
+  readonly floor: number;
+  readonly turn: number;
+  readonly heroClass: HeroClassId;
+  readonly date: DailySeed;
 }
 
 export interface ActiveDailySession {
@@ -22,9 +32,11 @@ export interface PersistedData {
   readonly gamesPlayed: number;
   readonly totalTurns: number;
   readonly muted: boolean;
+  readonly hapticsEnabled: boolean;
   readonly lastMode: GameMode;
   readonly selectedClass: HeroClassId;
   readonly unlockedClasses: readonly HeroClassId[];
+  readonly leaderboard: readonly LeaderboardEntry[];
   readonly dailyRecords: Readonly<Record<string, DailyRunRecord>>;
   readonly activeClassicState: GameState | null;
   readonly activeDailySession: ActiveDailySession | null;
@@ -36,9 +48,11 @@ const DEFAULT_DATA: PersistedData = {
   gamesPlayed: 0,
   totalTurns: 0,
   muted: false,
+  hapticsEnabled: true,
   lastMode: 'classic',
   selectedClass: 'knight',
   unlockedClasses: ['knight'],
+  leaderboard: [],
   dailyRecords: {},
   activeClassicState: null,
   activeDailySession: null,
@@ -62,6 +76,8 @@ function isValidSavedGameState(val: unknown): val is GameState {
     typeof val['score'] === 'number' &&
     typeof val['turn'] === 'number' &&
     typeof val['floor'] === 'number' &&
+    typeof val['floorTurn'] === 'number' &&
+    typeof val['stairsSpawnedOnFloor'] === 'boolean' &&
     typeof val['combo'] === 'number' &&
     typeof val['heroCharge'] === 'number' &&
     Array.isArray(val['seals']) &&
@@ -73,7 +89,7 @@ function isValidSavedGameState(val: unknown): val is GameState {
 
 /**
  * Service de persistance hors-ligne localStorage avec repli mémoire sécurisé.
- * Gère aussi le déblocage persistant des Pions (Alchimiste, Artificier).
+ * Gère le classement local Top 10, le Défi du Jour, les Pions débloqués et les réglages.
  */
 export class StorageService {
   private memoryCache: PersistedData;
@@ -106,6 +122,10 @@ export class StorageService {
         typeof parsed['totalTurns'] === 'number' ? parsed['totalTurns'] : 0;
       const muted =
         typeof parsed['muted'] === 'boolean' ? parsed['muted'] : false;
+      const hapticsEnabled =
+        typeof parsed['hapticsEnabled'] === 'boolean'
+          ? parsed['hapticsEnabled']
+          : true;
       const lastMode: GameMode =
         parsed['lastMode'] === 'daily' ? 'daily' : 'classic';
 
@@ -127,6 +147,28 @@ export class StorageService {
         isHeroClassId(rawSelected) && unlockedSet.has(rawSelected)
           ? rawSelected
           : 'knight';
+
+      const leaderboard: LeaderboardEntry[] = [];
+      if (Array.isArray(parsed['leaderboard'])) {
+        for (const item of parsed['leaderboard']) {
+          if (
+            isObject(item) &&
+            typeof item['score'] === 'number' &&
+            typeof item['floor'] === 'number' &&
+            typeof item['turn'] === 'number' &&
+            isHeroClassId(item['heroClass']) &&
+            typeof item['date'] === 'string'
+          ) {
+            leaderboard.push({
+              score: item['score'],
+              floor: item['floor'],
+              turn: item['turn'],
+              heroClass: item['heroClass'],
+              date: item['date'],
+            });
+          }
+        }
+      }
 
       const dailyRecords: Record<string, DailyRunRecord> = {};
       if (isObject(parsed['dailyRecords'])) {
@@ -177,9 +219,11 @@ export class StorageService {
         gamesPlayed,
         totalTurns,
         muted,
+        hapticsEnabled,
         lastMode,
         selectedClass,
         unlockedClasses,
+        leaderboard,
         dailyRecords,
         activeClassicState,
         activeDailySession,
@@ -216,6 +260,17 @@ export class StorageService {
     });
   }
 
+  public isHapticsEnabled(): boolean {
+    return this.memoryCache.hapticsEnabled;
+  }
+
+  public setHapticsEnabled(enabled: boolean): void {
+    this.writeToDisk({
+      ...this.memoryCache,
+      hapticsEnabled: enabled,
+    });
+  }
+
   public setLastMode(mode: GameMode): void {
     this.writeToDisk({
       ...this.memoryCache,
@@ -230,6 +285,15 @@ export class StorageService {
     this.writeToDisk({
       ...this.memoryCache,
       selectedClass: heroClass,
+    });
+  }
+
+  /** Efface toutes les sauvegardes, classements et déblocages locaux */
+  public resetAllData(): void {
+    this.writeToDisk({
+      ...DEFAULT_DATA,
+      muted: this.memoryCache.muted,
+      hapticsEnabled: this.memoryCache.hapticsEnabled,
     });
   }
 
@@ -295,6 +359,7 @@ export class StorageService {
     let bestFloor = prev.bestFloor;
     let isNewBestClassic = false;
     let lockedOfficialDaily = false;
+    let nextLeaderboard = [...prev.leaderboard];
 
     if (state.mode === 'classic') {
       if (state.score > prev.bestScore) {
@@ -302,6 +367,18 @@ export class StorageService {
       }
       bestScore = Math.max(prev.bestScore, state.score);
       bestFloor = Math.max(prev.bestFloor, state.floor);
+
+      if (state.score > 0 || state.turn > 0) {
+        nextLeaderboard.push({
+          score: state.score,
+          floor: state.floor,
+          turn: state.turn,
+          heroClass: state.heroClass,
+          date: getDailySeedFromDate(),
+        });
+        nextLeaderboard.sort((a, b) => b.score - a.score || b.floor - a.floor);
+        nextLeaderboard = nextLeaderboard.slice(0, MAX_LEADERBOARD_ENTRIES);
+      }
     }
 
     const nextDailyRecords: Record<string, DailyRunRecord> = {
@@ -333,6 +410,7 @@ export class StorageService {
       bestFloor,
       gamesPlayed: prev.gamesPlayed + 1,
       totalTurns: prev.totalTurns + state.turn,
+      leaderboard: nextLeaderboard,
       dailyRecords: nextDailyRecords,
       activeClassicState:
         state.mode === 'classic' ? null : prev.activeClassicState,

@@ -1432,3 +1432,396 @@ body {
   border-color: #7D4E09;
 }
 
+.rule-stamp-stairs {
+  background-color: #24332E;
+  color: #FAF8F2;
+  box-shadow:
+    inset 0 0 0 2px var(--hero-trim),
+    0 2px 0 var(--ink);
+}
+
+/* Tuile Escalier : sortie d'étage immédiatement reconnaissable */
+.tile-stairs {
+  background-color: #24332E;
+  color: #FAF8F2;
+  border-color: var(--ink);
+  box-shadow:
+    inset 0 0 0 2.5px var(--hero-trim),
+    0 3px 0 var(--ink);
+}
+
+/* ==========================================================================
+   MENU PRINCIPAL & ÉCRANS SECONDAIRES (PAPIER GRAVÉ & ENCRE)
+   ========================================================================== */
+.game-screen {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.game-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.mode-tag-inline {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.go-menu-link {
+  border: none;
+  background: transparent;
+  margin-top: 2px;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.screen-panel {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.menu-screen {
+  justify-content: center;
+  gap: 28px;
+  padding: 12px 0;
+}
+
+.menu-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 8px;
+}
+
+.menu-emblem {
+  width: 68px;
+  height: 68px;
+  border-radius: 10px;
+  background-color: var(--hero-bg);
+  color: var(--hero-fg);
+  border: 2px solid var(--ink);
+  box-shadow:
+    inset 0 0 0 3px var(--hero-trim),
+    0 4px 0 var(--ink);
+  padding: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.menu-title {
+  font-family: var(--font-serif);
+  font-size: 2.55rem;
+  font-weight: 700;
+  line-height: 1;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.menu-tagline {
+  font-size: 0.88rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.menu-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.menu-btn {
+  width: 100%;
+  min-height: 54px;
+  padding: 10px 16px;
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  background-color: var(--tile-base);
+  box-shadow: 0 3px 0 var(--ink);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  text-align: left;
+  transition: transform 70ms ease, box-shadow 70ms ease;
+}
+
+.menu-btn:active:not(:disabled) {
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+.menu-btn-primary:not(:disabled) {
+  background-color: var(--ink);
+  color: var(--tile-base);
+  box-shadow:
+    inset 0 0 0 2px var(--hero-trim),
+    0 3px 0 #57524A;
+}
+
+.menu-btn-primary:not(:disabled) .menu-btn-sub {
+  color: #D8D1C3;
+}
+
+.menu-btn.is-disabled {
+  opacity: 0.45;
+  border-style: dashed;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+
+.menu-btn-label {
+  font-family: var(--font-serif);
+  font-size: 1.08rem;
+  font-weight: 700;
+}
+
+.menu-btn-sub {
+  font-family: var(--font-sans);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--ink-muted);
+  text-align: right;
+}
+
+/* Écrans secondaires (Nouvelle Partie, Classement, Réglages) */
+.sub-screen {
+  gap: 14px;
+  padding-top: 4px;
+}
+
+.sub-screen-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  border-bottom: 2px solid var(--ink);
+}
+
+.sub-back-btn {
+  padding: 5px 11px;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  background-color: var(--tile-base);
+  box-shadow: 0 2px 0 var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.sub-back-btn:active {
+  transform: translateY(2px);
+  box-shadow: 0 0 0 var(--ink);
+}
+
+.sub-screen-title {
+  font-family: var(--font-serif);
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.sub-screen-intro {
+  font-size: 0.84rem;
+  color: var(--ink-muted);
+  line-height: 1.35;
+}
+
+/* Classement local */
+.lb-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  background-color: var(--tile-base);
+  box-shadow: 0 3px 0 var(--ink);
+  padding: 10px 4px;
+}
+
+.lb-sum-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.lb-sum-box + .lb-sum-box {
+  border-left: 1.5px solid var(--board-bg);
+}
+
+.lb-sum-val {
+  font-size: 1.15rem;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.lb-sum-lbl {
+  font-family: var(--font-serif);
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.lb-tabs {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.lb-tab {
+  height: 36px;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  background-color: var(--tile-base);
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.lb-tab.is-active {
+  background-color: var(--ink);
+  color: var(--tile-base);
+}
+
+.lb-rows {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  touch-action: pan-y;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 8px;
+}
+
+.lb-row {
+  display: grid;
+  grid-template-columns: 36px 1fr auto;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  background-color: var(--tile-base);
+}
+
+.lb-rank {
+  font-family: var(--font-serif);
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--gold-ink);
+}
+
+.lb-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.lb-main strong {
+  font-size: 0.92rem;
+  color: var(--ink);
+}
+
+.lb-main small {
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.lb-floor {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: var(--ink-muted);
+}
+
+.lb-empty {
+  text-align: center;
+  padding: 28px 12px;
+  font-size: 0.85rem;
+  color: var(--ink-muted);
+}
+
+/* Réglages */
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border: 2px solid var(--ink);
+  border-radius: 8px;
+  background-color: var(--tile-base);
+  box-shadow: 0 3px 0 var(--ink);
+}
+
+.setting-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.setting-copy strong {
+  font-family: var(--font-serif);
+  font-size: 0.95rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.setting-copy p {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.setting-toggle-btn {
+  min-width: 84px;
+  height: 34px;
+  padding: 0 12px;
+  border: 2px solid var(--ink);
+  border-radius: 6px;
+  background-color: var(--ink);
+  color: var(--tile-base);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.setting-toggle-btn.is-off {
+  background-color: var(--bg-paper);
+  color: var(--ink-muted);
+}
+
+.setting-toggle-btn.is-danger {
+  background-color: var(--monster-ink);
+  border-color: var(--monster-ink);
+  color: var(--tile-base);
+}
+
+
