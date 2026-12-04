@@ -1,0 +1,283 @@
+import type { DailySeed, GameMode, GameState } from '../engine/types';
+
+const STORAGE_KEY = 'fourfold.save.v1';
+
+export interface DailyRunRecord {
+  readonly date: DailySeed;
+  readonly completed: boolean;
+  readonly officialScore: number;
+  readonly officialFloor: number;
+  readonly attempts: number;
+}
+
+export interface ActiveDailySession {
+  readonly date: DailySeed;
+  readonly isOfficialAttempt: boolean;
+  readonly state: GameState;
+}
+
+export interface PersistedData {
+  readonly bestScore: number;
+  readonly bestFloor: number;
+  readonly gamesPlayed: number;
+  readonly totalTurns: number;
+  readonly muted: boolean;
+  readonly lastMode: GameMode;
+  readonly dailyRecords: Readonly<Record<string, DailyRunRecord>>;
+  readonly activeClassicState: GameState | null;
+  readonly activeDailySession: ActiveDailySession | null;
+}
+
+const DEFAULT_DATA: PersistedData = {
+  bestScore: 0,
+  bestFloor: 1,
+  gamesPlayed: 0,
+  totalTurns: 0,
+  muted: false,
+  lastMode: 'classic',
+  dailyRecords: {},
+  activeClassicState: null,
+  activeDailySession: null,
+};
+
+function isObject(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null;
+}
+
+function isValidSavedGameState(val: unknown): val is GameState {
+  if (!isObject(val)) return false;
+  return (
+    (val['mode'] === 'classic' || val['mode'] === 'daily') &&
+    typeof val['hp'] === 'number' &&
+    typeof val['shield'] === 'number' &&
+    typeof val['score'] === 'number' &&
+    typeof val['turn'] === 'number' &&
+    typeof val['floor'] === 'number' &&
+    typeof val['combo'] === 'number' &&
+    typeof val['isGameOver'] === 'boolean' &&
+    Array.isArray(val['grid']) &&
+    val['grid'].length === 4
+  );
+}
+
+/**
+ * Service de persistance hors-ligne localStorage avec repli mémoire sécurisé.
+ */
+export class StorageService {
+  private memoryCache: PersistedData;
+
+  constructor() {
+    this.memoryCache = this.readFromDisk();
+  }
+
+  private readFromDisk(): PersistedData {
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return DEFAULT_DATA;
+    }
+    try {
+      const raw = window.localStorage.getItem(STORAGE_KEY);
+      if (!raw) {
+        return DEFAULT_DATA;
+      }
+      const parsed: unknown = JSON.parse(raw);
+      if (!isObject(parsed)) {
+        return DEFAULT_DATA;
+      }
+
+      const bestScore =
+        typeof parsed['bestScore'] === 'number' ? parsed['bestScore'] : 0;
+      const bestFloor =
+        typeof parsed['bestFloor'] === 'number' ? parsed['bestFloor'] : 1;
+      const gamesPlayed =
+        typeof parsed['gamesPlayed'] === 'number' ? parsed['gamesPlayed'] : 0;
+      const totalTurns =
+        typeof parsed['totalTurns'] === 'number' ? parsed['totalTurns'] : 0;
+      const muted =
+        typeof parsed['muted'] === 'boolean' ? parsed['muted'] : false;
+      const lastMode: GameMode =
+        parsed['lastMode'] === 'daily' ? 'daily' : 'classic';
+
+      const dailyRecords: Record<string, DailyRunRecord> = {};
+      if (isObject(parsed['dailyRecords'])) {
+        for (const [k, v] of Object.entries(parsed['dailyRecords'])) {
+          if (
+            isObject(v) &&
+            typeof v['date'] === 'string' &&
+            typeof v['completed'] === 'boolean' &&
+            typeof v['officialScore'] === 'number' &&
+            typeof v['officialFloor'] === 'number'
+          ) {
+            dailyRecords[k] = {
+              date: v['date'],
+              completed: v['completed'],
+              officialScore: v['officialScore'],
+              officialFloor: v['officialFloor'],
+              attempts: typeof v['attempts'] === 'number' ? v['attempts'] : 1,
+            };
+          }
+        }
+      }
+
+      const activeClassicState = isValidSavedGameState(
+        parsed['activeClassicState'],
+      )
+        ? parsed['activeClassicState']
+        : null;
+
+      let activeDailySession: ActiveDailySession | null = null;
+      if (isObject(parsed['activeDailySession'])) {
+        const s = parsed['activeDailySession'];
+        if (
+          typeof s['date'] === 'string' &&
+          typeof s['isOfficialAttempt'] === 'boolean' &&
+          isValidSavedGameState(s['state'])
+        ) {
+          activeDailySession = {
+            date: s['date'],
+            isOfficialAttempt: s['isOfficialAttempt'],
+            state: s['state'],
+          };
+        }
+      }
+
+      return {
+        bestScore,
+        bestFloor,
+        gamesPlayed,
+        totalTurns,
+        muted,
+        lastMode,
+        dailyRecords,
+        activeClassicState,
+        activeDailySession,
+      };
+    } catch {
+      return DEFAULT_DATA;
+    }
+  }
+
+  private writeToDisk(next: PersistedData): void {
+    this.memoryCache = next;
+    if (typeof window === 'undefined' || !window.localStorage) {
+      return;
+    }
+    try {
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // Quota dépassé ou mode privé strict : conservé en mémoire vive
+    }
+  }
+
+  public getData(): PersistedData {
+    return this.memoryCache;
+  }
+
+  public isMuted(): boolean {
+    return this.memoryCache.muted;
+  }
+
+  public setMuted(muted: boolean): void {
+    this.writeToDisk({
+      ...this.memoryCache,
+      muted,
+    });
+  }
+
+  public setLastMode(mode: GameMode): void {
+    this.writeToDisk({
+      ...this.memoryCache,
+      lastMode: mode,
+    });
+  }
+
+  public getDailyRecord(date: DailySeed): DailyRunRecord | null {
+    return this.memoryCache.dailyRecords[date] ?? null;
+  }
+
+  public saveActiveClassic(state: GameState | null): void {
+    // Met aussi à jour le record en direct si le joueur bat son meilleur score
+    const bestScore =
+      state !== null
+        ? Math.max(this.memoryCache.bestScore, state.score)
+        : this.memoryCache.bestScore;
+    const bestFloor =
+      state !== null
+        ? Math.max(this.memoryCache.bestFloor, state.floor)
+        : this.memoryCache.bestFloor;
+
+    this.writeToDisk({
+      ...this.memoryCache,
+      bestScore,
+      bestFloor,
+      activeClassicState: state,
+    });
+  }
+
+  public saveActiveDaily(session: ActiveDailySession | null): void {
+    this.writeToDisk({
+      ...this.memoryCache,
+      activeDailySession: session,
+    });
+  }
+
+  /**
+   * Enregistre la fin d'une partie Classique ou Défi du Jour.
+   * Pour le Défi du Jour, seul le premier essai officiel de la date YYYY-MM-DD fige le score officiel.
+   */
+  public recordCompletedRun(
+    state: GameState,
+    isOfficialDailyAttempt: boolean,
+  ): { readonly isNewBestClassic: boolean; readonly lockedOfficialDaily: boolean } {
+    const prev = this.memoryCache;
+    let bestScore = prev.bestScore;
+    let bestFloor = prev.bestFloor;
+    let isNewBestClassic = false;
+    let lockedOfficialDaily = false;
+
+    if (state.mode === 'classic') {
+      if (state.score > prev.bestScore) {
+        isNewBestClassic = true;
+      }
+      bestScore = Math.max(prev.bestScore, state.score);
+      bestFloor = Math.max(prev.bestFloor, state.floor);
+    }
+
+    const nextDailyRecords: Record<string, DailyRunRecord> = {
+      ...prev.dailyRecords,
+    };
+
+    if (state.mode === 'daily' && state.dailySeed !== null) {
+      const existing = nextDailyRecords[state.dailySeed];
+      if (!existing || (!existing.completed && isOfficialDailyAttempt)) {
+        nextDailyRecords[state.dailySeed] = {
+          date: state.dailySeed,
+          completed: true,
+          officialScore: state.score,
+          officialFloor: state.floor,
+          attempts: (existing?.attempts ?? 0) + 1,
+        };
+        lockedOfficialDaily = true;
+      } else {
+        nextDailyRecords[state.dailySeed] = {
+          ...existing,
+          attempts: existing.attempts + 1,
+        };
+      }
+    }
+
+    this.writeToDisk({
+      ...prev,
+      bestScore,
+      bestFloor,
+      gamesPlayed: prev.gamesPlayed + 1,
+      totalTurns: prev.totalTurns + state.turn,
+      dailyRecords: nextDailyRecords,
+      activeClassicState:
+        state.mode === 'classic' ? null : prev.activeClassicState,
+      activeDailySession:
+        state.mode === 'daily' ? null : prev.activeDailySession,
+    });
+
+    return { isNewBestClassic, lockedOfficialDaily };
+  }
+}
