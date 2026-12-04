@@ -15,7 +15,6 @@ interface TileDomEntry {
   readonly card: HTMLDivElement;
   readonly iconWrap: HTMLDivElement;
   readonly badgeEl: HTMLSpanElement;
-  readonly subLabelEl: HTMLSpanElement;
   tile: Tile;
   row: GridIndex;
   col: GridIndex;
@@ -51,11 +50,8 @@ function getTileVariantClass(tile: Tile): string {
 }
 
 function getTileBadgeText(tile: Tile): string {
-  if (tile.kind === 'hero') {
+  if (tile.kind === 'hero' || tile.kind === 'bomb') {
     return '';
-  }
-  if (tile.kind === 'bomb') {
-    return '✚';
   }
   return String(tile.value);
 }
@@ -95,8 +91,8 @@ function isOrthogonalNeighbor(a: GridPos, b: GridPos): boolean {
 
 /**
  * Moteur de rendu DOM/SVG de la grille 4x4 accéléré GPU (translate3d).
- * Conserve l'identité DOM de chaque tuile par son `id` afin d'animer
- * fidèlement le glissement directionnel de la traîne à 60/120 FPS.
+ * Esthétique physique gravée : chaque tuile porte uniquement sa silhouette pleine
+ * et sa valeur en gras (en bas à droite), avec enfoncement tactile du Héros.
  */
 export class BoardRenderer {
   private readonly boardFrame: HTMLDivElement;
@@ -105,6 +101,7 @@ export class BoardRenderer {
   private readonly fxLayer: HTMLDivElement;
   private readonly tileMap = new Map<string, TileDomEntry>();
   private shakeTimer: number | null = null;
+  private heroPressTimer: number | null = null;
 
   constructor(mountContainer: HTMLElement) {
     this.boardFrame = document.createElement('div');
@@ -138,8 +135,25 @@ export class BoardRenderer {
     return this.boardFrame;
   }
 
-  public getFrameElement(): HTMLDivElement {
-    return this.boardFrame;
+  /** Enfonce ou relâche physiquement la tuile Héros (translateY(2px) + ombre courte) */
+  public setHeroPressed(pressed: boolean): void {
+    const heroEntry = this.tileMap.get('hero');
+    if (!heroEntry) return;
+    heroEntry.card.classList.toggle('is-pressed', pressed);
+  }
+
+  /** Déclenche une brève impulsion tactile d'enfoncement au moment du glissement */
+  private pulseHeroPress(): void {
+    const heroEntry = this.tileMap.get('hero');
+    if (!heroEntry) return;
+    heroEntry.card.classList.add('is-pressed');
+    if (this.heroPressTimer !== null) {
+      window.clearTimeout(this.heroPressTimer);
+    }
+    this.heroPressTimer = window.setTimeout(() => {
+      heroEntry.card.classList.remove('is-pressed');
+      this.heroPressTimer = null;
+    }, 95);
   }
 
   /** Réinitialise intégralement le plateau (nouvelle partie / relance < 0.5 s) */
@@ -168,9 +182,10 @@ export class BoardRenderer {
     }
   }
 
-  /** Applique visuellement le résultat d'un coup (glissement, pop, flottants, shake) */
+  /** Applique visuellement le résultat d'un coup (enfoncement, glissement, pop, flottants, shake) */
   public applyMoveResult(result: MoveResult): void {
     if (!result.valid) {
+      this.setHeroPressed(false);
       this.triggerHeroBump(result.direction);
       return;
     }
@@ -178,7 +193,6 @@ export class BoardRenderer {
     const { state } = result;
     this.syncDangerState(state);
 
-    // Recense les tuiles présentes sur la nouvelle grille par leur ID
     const nextById = new Map<
       string,
       { readonly tile: Tile; readonly row: GridIndex; readonly col: GridIndex }
@@ -193,7 +207,7 @@ export class BoardRenderer {
       }
     }
 
-    // 1. Anime la disparition des tuiles consommées ou détruites par bombe
+    // 1. Tuiles consommées ou détruites par bombe
     for (const [id, entry] of this.tileMap.entries()) {
       if (!nextById.has(id)) {
         this.tileMap.delete(id);
@@ -205,7 +219,7 @@ export class BoardRenderer {
       }
     }
 
-    // 2. Glisse les tuiles existantes et insère les nouvelles tuiles
+    // 2. Glissement des tuiles existantes + apparition des nouvelles tuiles
     for (const [id, item] of nextById.entries()) {
       const existing = this.tileMap.get(id);
       if (existing) {
@@ -225,13 +239,15 @@ export class BoardRenderer {
         this.tileMap.set(id, created);
         this.tilesLayer.appendChild(created.mover);
 
-        // Réactive la transition GPU après le placement initial hors-transition
         void created.mover.offsetWidth;
         created.mover.style.transition = '';
       }
     }
 
-    // 3. Effet d'impact sur le Héros si fin de partie (coup fatal)
+    // Impulsion tactile d'enfoncement du Héros pendant son glissement
+    this.pulseHeroPress();
+
+    // 3. État visuel de défaite sur le Héros
     if (state.isGameOver) {
       const heroEntry = this.tileMap.get('hero');
       if (heroEntry) {
@@ -239,12 +255,12 @@ export class BoardRenderer {
       }
     }
 
-    // 4. Onde lumineuse en croix sur explosion de Bombe
+    // 4. Onde en croix sur explosion de Bombe
     if (result.resolvedTile?.kind === 'bomb' && result.targetPos !== null) {
       this.spawnBombCrossEffect(result.targetPos);
     }
 
-    // 5. Textes flottants contextuels
+    // 5. Textes flottants imprimés
     this.spawnFloatingTexts(result.floatingTexts);
 
     // 6. Screen-shake (180ms) sur perte de PV ou Bombe
@@ -292,11 +308,7 @@ export class BoardRenderer {
     badgeEl.className = 'tile-value-badge';
     badgeEl.textContent = getTileBadgeText(tile);
 
-    const subLabelEl = document.createElement('span');
-    subLabelEl.className = 'tile-micro-tag';
-    subLabelEl.textContent = this.getMicroTag(tile);
-
-    card.append(iconWrap, badgeEl, subLabelEl);
+    card.append(iconWrap, badgeEl);
     mover.appendChild(card);
 
     return {
@@ -304,17 +316,10 @@ export class BoardRenderer {
       card,
       iconWrap,
       badgeEl,
-      subLabelEl,
       tile,
       row,
       col,
     };
-  }
-
-  private getMicroTag(tile: Tile): string {
-    if (tile.kind === 'hero') return 'VOUS';
-    if (tile.kind === 'trap') return tile.active ? 'PICS' : 'SÛR';
-    return '';
   }
 
   private updateExistingTile(
@@ -342,7 +347,6 @@ export class BoardRenderer {
     ) {
       entry.iconWrap.innerHTML = Icons.forTile(nextTile);
       entry.badgeEl.textContent = getTileBadgeText(nextTile);
-      entry.subLabelEl.textContent = this.getMicroTag(nextTile);
     }
 
     const adjClass =
@@ -351,8 +355,11 @@ export class BoardRenderer {
         ? ' is-adjacent'
         : '';
     const flipPulse = changedTrapState ? ' is-trap-flipped' : '';
+    const preservePressed = entry.card.classList.contains('is-pressed')
+      ? ' is-pressed'
+      : '';
 
-    entry.card.className = `tile-card ${getTileVariantClass(nextTile)}${adjClass}${flipPulse}`;
+    entry.card.className = `tile-card ${getTileVariantClass(nextTile)}${adjClass}${flipPulse}${preservePressed}`;
     entry.card.setAttribute(
       'aria-label',
       getTileAriaLabel(nextTile, nextRow, nextCol),
@@ -405,7 +412,7 @@ export class BoardRenderer {
 
     window.setTimeout(() => {
       flash.remove();
-    }, 340);
+    }, 320);
   }
 
   private spawnFloatingTexts(events: readonly FloatingTextEvent[]): void {
@@ -420,17 +427,17 @@ export class BoardRenderer {
       anchor.className = 'float-anchor';
       anchor.style.transform = computeTranslateCss(ev.row, ev.col);
 
-      const pill = document.createElement('span');
-      pill.className = `float-text float-${ev.tone}`;
-      pill.style.setProperty('--stack-offset', `${count * -20}px`);
-      pill.textContent = ev.text;
+      const label = document.createElement('span');
+      label.className = `float-text float-${ev.tone}`;
+      label.style.setProperty('--stack-offset', `${count * -22}px`);
+      label.textContent = ev.text;
 
-      anchor.appendChild(pill);
+      anchor.appendChild(label);
       this.fxLayer.appendChild(anchor);
 
       window.setTimeout(() => {
         anchor.remove();
-      }, 720);
+      }, 700);
     }
   }
 }

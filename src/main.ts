@@ -54,6 +54,8 @@ class FourfoldApp {
       {
         onDirection: (dir) => this.handleMove(dir),
         onFirstGesture: () => this.sound.unlock(),
+        onPressStart: () => this.renderer.setHeroPressed(true),
+        onPressEnd: () => this.renderer.setHeroPressed(false),
         onQuickRestart: () => this.restartCurrentMode(),
         onCloseModal: () => this.screens.closeRules(),
         getHeroPos: () => this.state.heroPos,

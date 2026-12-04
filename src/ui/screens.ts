@@ -1,4 +1,10 @@
-import { TURNS_PER_FLOOR, type DailySeed, type GameMode, type GameState } from '../engine/types';
+import {
+  HERO_MAX_HP,
+  HERO_MAX_SHIELD,
+  type DailySeed,
+  type GameMode,
+  type GameState,
+} from '../engine/types';
 import type { DailyRunRecord } from '../services/storage';
 import { Icons } from './icons';
 
@@ -25,12 +31,10 @@ export interface HudSnapshot {
 }
 
 /**
- * Couche d'interface utilisateur minimaliste orientée utilisation à un pouce :
- * - En-tête compact (Titre Fourfold, sélecteur Classique / Défi du Jour, ?, Son, Relance discrète)
- * - Bandeau télémétrique (Score tabular-nums, Combo dynamique + points de grâce, Étage + jauge 15 tours)
- * - Zone centrale : conteneur de la grille 4x4 + Overlay Game Over (< 0,5 s de relance)
- * - Zone inférieure : Barres claires PV (hp/10) et Bouclier (shield/10)
- * - Modale Règles synthétique en 4 lignes visuelles
+ * Interface papier gravé & encre, zéro carte flottante et zéro badge SaaS :
+ * - Une seule barre supérieure intégrée (Fourfold, Classique / Jour, Score brut, Combo, Étage, ?, Son)
+ * - Deux jauges rectangulaires segmentées en 10 crans physiques en bas (PV & Bouclier)
+ * - Overlay Game Over conçu comme une carte imprimée frappée du tampon rouge DÉFAITE
  */
 export class ScreensView {
   public readonly rootEl: HTMLDivElement;
@@ -38,34 +42,28 @@ export class ScreensView {
 
   private readonly modeClassicBtn: HTMLButtonElement;
   private readonly modeDailyBtn: HTMLButtonElement;
-  private readonly dailyCheckBadge: HTMLSpanElement;
-  private readonly modeContextLabel: HTMLSpanElement;
+  private readonly dailyDoneMark: HTMLSpanElement;
 
   private readonly scoreValueEl: HTMLSpanElement;
-  private readonly scoreSubEl: HTMLSpanElement;
-  private readonly comboBadgeEl: HTMLDivElement;
   private readonly comboValueEl: HTMLSpanElement;
-  private readonly graceDot1: HTMLSpanElement;
-  private readonly graceDot2: HTMLSpanElement;
   private readonly floorValueEl: HTMLSpanElement;
-  private readonly floorProgressFill: HTMLDivElement;
+  private readonly metaLineEl: HTMLSpanElement;
 
   private readonly hpTextEl: HTMLSpanElement;
-  private readonly hpFillEl: HTMLDivElement;
-  private readonly hpCardEl: HTMLDivElement;
+  private readonly hpNotches: HTMLSpanElement[] = [];
+  private readonly hpBlockEl: HTMLDivElement;
   private readonly shieldTextEl: HTMLSpanElement;
-  private readonly shieldFillEl: HTMLDivElement;
+  private readonly shieldNotches: HTMLSpanElement[] = [];
 
   private readonly muteBtn: HTMLButtonElement;
   private readonly rulesModalBackdrop: HTMLDivElement;
 
   private readonly gameOverOverlay: HTMLDivElement;
-  private readonly goSubtitleEl: HTMLParagraphElement;
+  private readonly goNoteEl: HTMLParagraphElement;
   private readonly goScoreEl: HTMLSpanElement;
   private readonly goFloorEl: HTMLSpanElement;
   private readonly goTurnsEl: HTMLSpanElement;
-  private readonly goBadgeEl: HTMLDivElement;
-  private readonly shareBtnLabel: HTMLSpanElement;
+  private readonly shareBtn: HTMLButtonElement;
 
   private rulesOpen = false;
   private shareResetTimer: number | null = null;
@@ -76,59 +74,22 @@ export class ScreensView {
     this.rootEl.className = 'app-shell';
 
     // -------------------------------------------------------------------------
-    // 1. ZONE SUPÉRIEURE : Barre de marque + Sélecteur de mode + Télémétrie
+    // 1. BARRE SUPÉRIEURE FINE INTÉGRÉE (Zéro carte HUD flottante)
     // -------------------------------------------------------------------------
     const header = document.createElement('header');
     header.className = 'hud-header';
 
-    const topBar = document.createElement('div');
-    topBar.className = 'top-bar';
+    const topStrip = document.createElement('div');
+    topStrip.className = 'top-strip';
 
-    const brandGroup = document.createElement('div');
-    brandGroup.className = 'brand-group';
+    // Bloc gauche : Titre éditorial Serif + sélecteur discret Classique / Jour
+    const leftCluster = document.createElement('div');
+    leftCluster.className = 'brand-cluster';
 
     const title = document.createElement('h1');
     title.className = 'brand-title';
-    title.textContent = 'FOURFOLD';
+    title.textContent = 'Fourfold';
 
-    this.modeContextLabel = document.createElement('span');
-    this.modeContextLabel.className = 'brand-sub';
-    this.modeContextLabel.textContent = '4×4 ROGUELIKE';
-
-    brandGroup.append(title, this.modeContextLabel);
-
-    const actionsGroup = document.createElement('div');
-    actionsGroup.className = 'top-actions';
-
-    const resetBtn = document.createElement('button');
-    resetBtn.type = 'button';
-    resetBtn.id = 'btn-quick-reset';
-    resetBtn.className = 'icon-btn';
-    resetBtn.setAttribute('aria-label', 'Nouvelle partie');
-    resetBtn.title = 'Recommencer';
-    resetBtn.innerHTML = Icons.restart();
-    resetBtn.addEventListener('click', () => callbacks.onRestart());
-
-    const rulesBtn = document.createElement('button');
-    rulesBtn.type = 'button';
-    rulesBtn.id = 'btn-open-rules';
-    rulesBtn.className = 'icon-btn icon-btn-rules';
-    rulesBtn.setAttribute('aria-label', 'Règles du jeu');
-    rulesBtn.textContent = '?';
-    rulesBtn.addEventListener('click', () => this.openRules());
-
-    this.muteBtn = document.createElement('button');
-    this.muteBtn.type = 'button';
-    this.muteBtn.id = 'btn-toggle-sound';
-    this.muteBtn.className = 'icon-btn';
-    this.muteBtn.setAttribute('aria-label', 'Activer ou couper le son');
-    this.muteBtn.innerHTML = Icons.soundOn();
-    this.muteBtn.addEventListener('click', () => callbacks.onToggleMute());
-
-    actionsGroup.append(resetBtn, rulesBtn, this.muteBtn);
-    topBar.append(brandGroup, actionsGroup);
-
-    // Sélecteur Classique vs Défi du Jour
     const modeSwitch = document.createElement('div');
     modeSwitch.className = 'mode-switch';
     modeSwitch.setAttribute('role', 'tablist');
@@ -137,88 +98,104 @@ export class ScreensView {
     this.modeClassicBtn = document.createElement('button');
     this.modeClassicBtn.type = 'button';
     this.modeClassicBtn.id = 'btn-mode-classic';
-    this.modeClassicBtn.className = 'mode-tab is-active';
+    this.modeClassicBtn.className = 'mode-link is-active';
     this.modeClassicBtn.setAttribute('role', 'tab');
     this.modeClassicBtn.textContent = 'Classique';
     this.modeClassicBtn.addEventListener('click', () =>
       callbacks.onSelectMode('classic'),
     );
 
+    const slashSep = document.createElement('span');
+    slashSep.className = 'mode-sep';
+    slashSep.setAttribute('aria-hidden', 'true');
+    slashSep.textContent = '/';
+
     this.modeDailyBtn = document.createElement('button');
     this.modeDailyBtn.type = 'button';
     this.modeDailyBtn.id = 'btn-mode-daily';
-    this.modeDailyBtn.className = 'mode-tab';
+    this.modeDailyBtn.className = 'mode-link';
     this.modeDailyBtn.setAttribute('role', 'tab');
 
     const dailyText = document.createElement('span');
-    dailyText.textContent = 'Défi du Jour';
-    this.dailyCheckBadge = document.createElement('span');
-    this.dailyCheckBadge.className = 'daily-dot';
-    this.modeDailyBtn.append(dailyText, this.dailyCheckBadge);
+    dailyText.textContent = 'Jour';
+    this.dailyDoneMark = document.createElement('span');
+    this.dailyDoneMark.className = 'daily-done-mark';
+    this.modeDailyBtn.append(dailyText, this.dailyDoneMark);
     this.modeDailyBtn.addEventListener('click', () =>
       callbacks.onSelectMode('daily'),
     );
 
-    modeSwitch.append(this.modeClassicBtn, this.modeDailyBtn);
+    modeSwitch.append(this.modeClassicBtn, slashSep, this.modeDailyBtn);
+    leftCluster.append(title, modeSwitch);
 
-    // Bandeau Score / Combo / Étage
-    const statsStrip = document.createElement('div');
-    statsStrip.className = 'telemetry-strip';
+    // Bloc droit : Score brut en gros chiffres + Combo + Étage + outils minimalistes
+    const rightCluster = document.createElement('div');
+    rightCluster.className = 'score-cluster';
 
-    const scoreBox = document.createElement('div');
-    scoreBox.className = 'stat-card stat-score';
-    const scoreLabel = document.createElement('span');
-    scoreLabel.className = 'stat-label';
-    scoreLabel.textContent = 'SCORE';
+    const scoreRow = document.createElement('div');
+    scoreRow.className = 'score-readout';
+
     this.scoreValueEl = document.createElement('span');
     this.scoreValueEl.id = 'hud-score';
-    this.scoreValueEl.className = 'stat-value tabular';
+    this.scoreValueEl.className = 'score-raw tabular';
     this.scoreValueEl.textContent = '0';
-    this.scoreSubEl = document.createElement('span');
-    this.scoreSubEl.className = 'stat-sub tabular';
-    this.scoreSubEl.textContent = 'RECORD 0';
-    scoreBox.append(scoreLabel, this.scoreValueEl, this.scoreSubEl);
 
-    this.comboBadgeEl = document.createElement('div');
-    this.comboBadgeEl.id = 'hud-combo-badge';
-    this.comboBadgeEl.className = 'stat-card stat-combo combo-level-1';
-    const comboLabel = document.createElement('span');
-    comboLabel.className = 'stat-label';
-    comboLabel.textContent = 'COMBO';
     this.comboValueEl = document.createElement('span');
     this.comboValueEl.id = 'hud-combo';
-    this.comboValueEl.className = 'combo-multiplier tabular';
+    this.comboValueEl.className = 'combo-inline tabular is-hidden';
     this.comboValueEl.textContent = '×1';
-    const graceRow = document.createElement('div');
-    graceRow.className = 'combo-grace-dots';
-    this.graceDot1 = document.createElement('span');
-    this.graceDot1.className = 'grace-dot';
-    this.graceDot2 = document.createElement('span');
-    this.graceDot2.className = 'grace-dot';
-    graceRow.append(this.graceDot1, this.graceDot2);
-    this.comboBadgeEl.append(comboLabel, this.comboValueEl, graceRow);
 
-    const floorBox = document.createElement('div');
-    floorBox.className = 'stat-card stat-floor';
-    const floorLabel = document.createElement('span');
-    floorLabel.className = 'stat-label';
-    floorLabel.textContent = 'ÉTAGE';
     this.floorValueEl = document.createElement('span');
     this.floorValueEl.id = 'hud-floor';
-    this.floorValueEl.className = 'stat-value tabular';
-    this.floorValueEl.textContent = '1';
-    const floorTrack = document.createElement('div');
-    floorTrack.className = 'floor-mini-track';
-    this.floorProgressFill = document.createElement('div');
-    this.floorProgressFill.className = 'floor-mini-fill';
-    floorTrack.appendChild(this.floorProgressFill);
-    floorBox.append(floorLabel, this.floorValueEl, floorTrack);
+    this.floorValueEl.className = 'floor-inline tabular';
+    this.floorValueEl.textContent = 'Ét. 1';
 
-    statsStrip.append(scoreBox, this.comboBadgeEl, floorBox);
-    header.append(topBar, modeSwitch, statsStrip);
+    scoreRow.append(this.scoreValueEl, this.comboValueEl, this.floorValueEl);
+
+    const toolsRow = document.createElement('div');
+    toolsRow.className = 'header-tools';
+
+    this.metaLineEl = document.createElement('span');
+    this.metaLineEl.className = 'meta-line tabular';
+    this.metaLineEl.textContent = 'Record 0';
+
+    const toolsBtns = document.createElement('div');
+    toolsBtns.className = 'tool-btn-group';
+
+    const resetBtn = document.createElement('button');
+    resetBtn.type = 'button';
+    resetBtn.id = 'btn-quick-reset';
+    resetBtn.className = 'ink-tool-btn';
+    resetBtn.setAttribute('aria-label', 'Nouvelle partie');
+    resetBtn.title = 'Recommencer';
+    resetBtn.innerHTML = Icons.restart();
+    resetBtn.addEventListener('click', () => callbacks.onRestart());
+
+    const rulesBtn = document.createElement('button');
+    rulesBtn.type = 'button';
+    rulesBtn.id = 'btn-open-rules';
+    rulesBtn.className = 'ink-tool-btn ink-tool-rules';
+    rulesBtn.setAttribute('aria-label', 'Règles du jeu');
+    rulesBtn.textContent = '?';
+    rulesBtn.addEventListener('click', () => this.openRules());
+
+    this.muteBtn = document.createElement('button');
+    this.muteBtn.type = 'button';
+    this.muteBtn.id = 'btn-toggle-sound';
+    this.muteBtn.className = 'ink-tool-btn';
+    this.muteBtn.setAttribute('aria-label', 'Activer ou couper le son');
+    this.muteBtn.innerHTML = Icons.soundOn();
+    this.muteBtn.addEventListener('click', () => callbacks.onToggleMute());
+
+    toolsBtns.append(resetBtn, rulesBtn, this.muteBtn);
+    toolsRow.append(this.metaLineEl, toolsBtns);
+
+    rightCluster.append(scoreRow, toolsRow);
+    topStrip.append(leftCluster, rightCluster);
+    header.appendChild(topStrip);
 
     // -------------------------------------------------------------------------
-    // 2. ZONE CENTRALE : Plateau 4x4 + Overlay Game Over ultra-rapide
+    // 2. ZONE CENTRALE : PLATEAU 4x4 & CARTE IMPRIMÉE GAME OVER
     // -------------------------------------------------------------------------
     const mainArea = document.createElement('main');
     mainArea.className = 'arena-area';
@@ -231,79 +208,62 @@ export class ScreensView {
     this.gameOverOverlay.className = 'gameover-overlay is-hidden';
     this.gameOverOverlay.dataset['uiInteractive'] = 'true';
 
-    const goPanel = document.createElement('div');
-    goPanel.className = 'gameover-card';
+    const printedCard = document.createElement('div');
+    printedCard.className = 'gameover-card';
 
-    this.goBadgeEl = document.createElement('div');
-    this.goBadgeEl.className = 'gameover-pill is-hidden';
-    this.goBadgeEl.textContent = 'NOUVEAU RECORD';
+    const stamp = document.createElement('div');
+    stamp.className = 'defeat-stamp';
+    stamp.textContent = 'DÉFAITE';
 
-    const goTitle = document.createElement('h2');
-    goTitle.className = 'gameover-title';
-    goTitle.textContent = 'CHUTE AU DONJON';
+    this.goNoteEl = document.createElement('p');
+    this.goNoteEl.className = 'gameover-note';
+    this.goNoteEl.textContent = 'Partie classique';
 
-    this.goSubtitleEl = document.createElement('p');
-    this.goSubtitleEl.className = 'gameover-subtitle';
-    this.goSubtitleEl.textContent = 'Mode Classique';
+    const goStats = document.createElement('div');
+    goStats.className = 'gameover-stats';
 
-    const goMetrics = document.createElement('div');
-    goMetrics.className = 'gameover-metrics';
+    const makeStatCol = (
+      id: string,
+      label: string,
+    ): { readonly el: HTMLDivElement; readonly valEl: HTMLSpanElement } => {
+      const col = document.createElement('div');
+      col.className = 'go-stat-col';
+      const valEl = document.createElement('span');
+      valEl.id = id;
+      valEl.className = 'go-stat-num tabular';
+      valEl.textContent = '0';
+      const lblEl = document.createElement('span');
+      lblEl.className = 'go-stat-name';
+      lblEl.textContent = label;
+      col.append(valEl, lblEl);
+      return { el: col, valEl };
+    };
 
-    const mScore = document.createElement('div');
-    mScore.className = 'go-metric';
-    const mScoreLbl = document.createElement('span');
-    mScoreLbl.className = 'go-metric-label';
-    mScoreLbl.textContent = 'SCORE';
-    this.goScoreEl = document.createElement('span');
-    this.goScoreEl.id = 'gameover-score';
-    this.goScoreEl.className = 'go-metric-val tabular';
-    this.goScoreEl.textContent = '0';
-    mScore.append(mScoreLbl, this.goScoreEl);
+    const sScore = makeStatCol('gameover-score', 'Score');
+    const sFloor = makeStatCol('gameover-floor', 'Étage');
+    const sTurns = makeStatCol('gameover-turns', 'Tours');
+    this.goScoreEl = sScore.valEl;
+    this.goFloorEl = sFloor.valEl;
+    this.goTurnsEl = sTurns.valEl;
 
-    const mFloor = document.createElement('div');
-    mFloor.className = 'go-metric';
-    const mFloorLbl = document.createElement('span');
-    mFloorLbl.className = 'go-metric-label';
-    mFloorLbl.textContent = 'ÉTAGE';
-    this.goFloorEl = document.createElement('span');
-    this.goFloorEl.id = 'gameover-floor';
-    this.goFloorEl.className = 'go-metric-val tabular';
-    this.goFloorEl.textContent = '1';
-    mFloor.append(mFloorLbl, this.goFloorEl);
+    goStats.append(sScore.el, sFloor.el, sTurns.el);
 
-    const mTurns = document.createElement('div');
-    mTurns.className = 'go-metric';
-    const mTurnsLbl = document.createElement('span');
-    mTurnsLbl.className = 'go-metric-label';
-    mTurnsLbl.textContent = 'TOURS';
-    this.goTurnsEl = document.createElement('span');
-    this.goTurnsEl.className = 'go-metric-val tabular';
-    this.goTurnsEl.textContent = '0';
-    mTurns.append(mTurnsLbl, this.goTurnsEl);
-
-    goMetrics.append(mScore, mFloor, mTurns);
-
-    const goButtons = document.createElement('div');
-    goButtons.className = 'gameover-actions';
+    const goActions = document.createElement('div');
+    goActions.className = 'gameover-actions';
 
     const replayBtn = document.createElement('button');
     replayBtn.type = 'button';
     replayBtn.id = 'btn-gameover-replay';
-    replayBtn.className = 'btn-primary-action';
-    replayBtn.innerHTML = `${Icons.restart()}<span>REJOUER</span>`;
+    replayBtn.className = 'btn-ink-solid';
+    replayBtn.textContent = 'Rejouer';
     replayBtn.addEventListener('click', () => callbacks.onRestart());
 
-    const shareBtn = document.createElement('button');
-    shareBtn.type = 'button';
-    shareBtn.id = 'btn-gameover-share';
-    shareBtn.className = 'btn-secondary-action';
-    const shareIconWrap = document.createElement('span');
-    shareIconWrap.className = 'btn-icon-inline';
-    shareIconWrap.innerHTML = Icons.share();
-    this.shareBtnLabel = document.createElement('span');
-    this.shareBtnLabel.textContent = 'PARTAGER';
-    shareBtn.append(shareIconWrap, this.shareBtnLabel);
-    shareBtn.addEventListener('click', () => {
+    this.shareBtn = document.createElement('button');
+    this.shareBtn.type = 'button';
+    this.shareBtn.id = 'btn-gameover-share';
+    this.shareBtn.className = 'btn-ink-outline';
+    this.shareBtn.textContent = 'Partager';
+    this.shareBtn.addEventListener('click', () => {
       void callbacks.onShare().then((ok) => {
         if (ok) {
           this.flashShareCopied();
@@ -311,71 +271,75 @@ export class ScreensView {
       });
     });
 
-    goButtons.append(replayBtn, shareBtn);
-    goPanel.append(
-      this.goBadgeEl,
-      goTitle,
-      this.goSubtitleEl,
-      goMetrics,
-      goButtons,
-    );
-    this.gameOverOverlay.appendChild(goPanel);
+    goActions.append(replayBtn, this.shareBtn);
+    printedCard.append(stamp, this.goNoteEl, goStats, goActions);
+    this.gameOverOverlay.appendChild(printedCard);
 
     this.boardMountEl.appendChild(this.gameOverOverlay);
     mainArea.appendChild(this.boardMountEl);
 
     // -------------------------------------------------------------------------
-    // 3. ZONE INFÉRIEURE : Barres vitales PV (hp/10) et Bouclier (shield/10)
+    // 3. ZONE INFÉRIEURE : DEUX JAUGES SEGMENTÉES EN 10 CRANS PHYSIQUES
     // -------------------------------------------------------------------------
     const footer = document.createElement('footer');
     footer.className = 'vitals-footer';
 
-    this.hpCardEl = document.createElement('div');
-    this.hpCardEl.className = 'vital-bar-card vital-hp';
-    const hpHeader = document.createElement('div');
-    hpHeader.className = 'vital-header';
-    const hpTitle = document.createElement('span');
-    hpTitle.className = 'vital-title';
-    hpTitle.innerHTML = `${Icons.heartMini()}<span>SANTÉ</span>`;
+    // Jauge PV (10 crans)
+    this.hpBlockEl = document.createElement('div');
+    this.hpBlockEl.className = 'gauge-block gauge-hp';
+
+    const hpHead = document.createElement('div');
+    hpHead.className = 'gauge-head';
+    const hpName = document.createElement('span');
+    hpName.className = 'gauge-name';
+    hpName.textContent = 'Vie';
     this.hpTextEl = document.createElement('span');
     this.hpTextEl.id = 'hud-hp-value';
-    this.hpTextEl.className = 'vital-numbers tabular';
+    this.hpTextEl.className = 'gauge-num tabular';
     this.hpTextEl.textContent = '10/10';
-    hpHeader.append(hpTitle, this.hpTextEl);
+    hpHead.append(hpName, this.hpTextEl);
 
-    const hpTrack = document.createElement('div');
-    hpTrack.className = 'vital-track';
-    this.hpFillEl = document.createElement('div');
-    this.hpFillEl.className = 'vital-fill vital-fill-hp';
-    this.hpFillEl.style.width = '100%';
-    hpTrack.appendChild(this.hpFillEl);
-    this.hpCardEl.append(hpHeader, hpTrack);
+    const hpSegs = document.createElement('div');
+    hpSegs.className = 'gauge-segments';
+    hpSegs.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < HERO_MAX_HP; i++) {
+      const notch = document.createElement('span');
+      notch.className = 'gauge-notch is-filled';
+      this.hpNotches.push(notch);
+      hpSegs.appendChild(notch);
+    }
+    this.hpBlockEl.append(hpHead, hpSegs);
 
-    const shieldCard = document.createElement('div');
-    shieldCard.className = 'vital-bar-card vital-shield';
-    const shieldHeader = document.createElement('div');
-    shieldHeader.className = 'vital-header';
-    const shieldTitle = document.createElement('span');
-    shieldTitle.className = 'vital-title';
-    shieldTitle.innerHTML = `${Icons.shieldMini()}<span>BOUCLIER</span>`;
+    // Jauge Bouclier (10 crans)
+    const shieldBlock = document.createElement('div');
+    shieldBlock.className = 'gauge-block gauge-shield';
+
+    const shieldHead = document.createElement('div');
+    shieldHead.className = 'gauge-head';
+    const shieldName = document.createElement('span');
+    shieldName.className = 'gauge-name';
+    shieldName.textContent = 'Bouclier';
     this.shieldTextEl = document.createElement('span');
     this.shieldTextEl.id = 'hud-shield-value';
-    this.shieldTextEl.className = 'vital-numbers tabular';
+    this.shieldTextEl.className = 'gauge-num tabular';
     this.shieldTextEl.textContent = '0/10';
-    shieldHeader.append(shieldTitle, this.shieldTextEl);
+    shieldHead.append(shieldName, this.shieldTextEl);
 
-    const shieldTrack = document.createElement('div');
-    shieldTrack.className = 'vital-track';
-    this.shieldFillEl = document.createElement('div');
-    this.shieldFillEl.className = 'vital-fill vital-fill-shield';
-    this.shieldFillEl.style.width = '0%';
-    shieldTrack.appendChild(this.shieldFillEl);
-    shieldCard.append(shieldHeader, shieldTrack);
+    const shieldSegs = document.createElement('div');
+    shieldSegs.className = 'gauge-segments';
+    shieldSegs.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < HERO_MAX_SHIELD; i++) {
+      const notch = document.createElement('span');
+      notch.className = 'gauge-notch';
+      this.shieldNotches.push(notch);
+      shieldSegs.appendChild(notch);
+    }
+    shieldBlock.append(shieldHead, shieldSegs);
 
-    footer.append(this.hpCardEl, shieldCard);
+    footer.append(this.hpBlockEl, shieldBlock);
 
     // -------------------------------------------------------------------------
-    // 4. MODALE RÈGLES EN 4 LIGNES VISUELLES
+    // 4. FEUILLET IMPRIMÉ DES RÈGLES (4 lignes visuelles)
     // -------------------------------------------------------------------------
     this.rulesModalBackdrop = this.buildRulesModal();
 
@@ -394,23 +358,23 @@ export class ScreensView {
       }
     });
 
-    const dialog = document.createElement('div');
-    dialog.className = 'modal-sheet';
-    dialog.setAttribute('role', 'dialog');
-    dialog.setAttribute('aria-modal', 'true');
-    dialog.setAttribute('aria-labelledby', 'rules-modal-title');
+    const sheet = document.createElement('div');
+    sheet.className = 'modal-sheet';
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-modal', 'true');
+    sheet.setAttribute('aria-labelledby', 'rules-modal-title');
 
     const head = document.createElement('div');
     head.className = 'modal-head';
     const title = document.createElement('h2');
     title.id = 'rules-modal-title';
     title.className = 'modal-title';
-    title.textContent = 'RÈGLES TACTIQUES';
+    title.textContent = 'Règles de Fourfold';
 
     const closeBtn = document.createElement('button');
     closeBtn.type = 'button';
     closeBtn.id = 'btn-close-rules';
-    closeBtn.className = 'icon-btn';
+    closeBtn.className = 'ink-tool-btn';
     closeBtn.setAttribute('aria-label', 'Fermer les règles');
     closeBtn.textContent = '✕';
     closeBtn.addEventListener('click', () => this.closeRules());
@@ -427,27 +391,27 @@ export class ScreensView {
     }[] = [
       {
         iconHtml: Icons.hero(),
-        toneClass: 'rule-icon-hero',
-        heading: '1. Glissez d’une case',
-        desc: 'Déplacez le Héros (swipe ou tap adjacent) : la traîne derrière lui coulisse et génère une dalle au bord.',
+        toneClass: 'rule-stamp-hero',
+        heading: 'Glissez d’une case',
+        desc: 'Déplacez le pion noir (swipe ou tap adjacent) : toute la traîne derrière lui coulisse et génère une nouvelle dalle.',
       },
       {
         iconHtml: Icons.shield(),
-        toneClass: 'rule-icon-shield',
-        heading: '2. Bouclier, PV & Combo ×5',
-        desc: 'Le Bouclier encaisse avant vos PV. Enchaînez Monstres parés, Or et Bombes sans perdre de PV pour monter à ×5.',
+        toneClass: 'rule-stamp-shield',
+        heading: 'Bouclier, Vie & Combo ×5',
+        desc: 'Le Bouclier encaisse avant vos PV. Enchaînez monstres parés, or et bombes sans blessure pour monter jusqu’à ×5.',
       },
       {
         iconHtml: Icons.trap(true),
-        toneClass: 'rule-icon-trap',
-        heading: '3. Pièges cadencés',
-        desc: 'Les pics violets alternent chaque tour : dangereux actifs (brisent le combo), bonus +25 pts une fois rétractés.',
+        toneClass: 'rule-stamp-trap',
+        heading: 'Pièges à rythme',
+        desc: 'Les pics alternent chaque tour : actifs ils blessent et cassent le combo ; rétractés ils offrent +25 pts.',
       },
       {
         iconHtml: Icons.bomb(),
-        toneClass: 'rule-icon-bomb',
-        heading: '4. Bombe en croix',
-        desc: 'Détonne sur les 4 cases orthogonales et transmute Monstres et Pièges touchés en Or de même valeur.',
+        toneClass: 'rule-stamp-bomb',
+        heading: 'Bombe en croix',
+        desc: 'Détonne sur les 4 cases adjacentes et transforme monstres et pièges touchés en or de même valeur.',
       },
     ];
 
@@ -455,9 +419,9 @@ export class ScreensView {
       const rowEl = document.createElement('div');
       rowEl.className = 'rule-row';
 
-      const badge = document.createElement('div');
-      badge.className = `rule-badge ${item.toneClass}`;
-      badge.innerHTML = item.iconHtml;
+      const stamp = document.createElement('div');
+      stamp.className = `rule-stamp ${item.toneClass}`;
+      stamp.innerHTML = item.iconHtml;
 
       const copy = document.createElement('div');
       copy.className = 'rule-copy';
@@ -467,19 +431,19 @@ export class ScreensView {
       p.textContent = item.desc;
       copy.append(h, p);
 
-      rowEl.append(badge, copy);
+      rowEl.append(stamp, copy);
       list.appendChild(rowEl);
     }
 
     const gotItBtn = document.createElement('button');
     gotItBtn.type = 'button';
     gotItBtn.id = 'btn-got-it-rules';
-    gotItBtn.className = 'btn-primary-action rules-confirm-btn';
-    gotItBtn.textContent = 'JOUER';
+    gotItBtn.className = 'btn-ink-solid rules-confirm-btn';
+    gotItBtn.textContent = 'Reprendre la partie';
     gotItBtn.addEventListener('click', () => this.closeRules());
 
-    dialog.append(head, list, gotItBtn);
-    backdrop.appendChild(dialog);
+    sheet.append(head, list, gotItBtn);
+    backdrop.appendChild(sheet);
     return backdrop;
   }
 
@@ -498,17 +462,17 @@ export class ScreensView {
   }
 
   private flashShareCopied(): void {
-    this.shareBtnLabel.textContent = 'COPIÉ ✓';
+    this.shareBtn.textContent = 'Copié ✓';
     if (this.shareResetTimer !== null) {
       window.clearTimeout(this.shareResetTimer);
     }
     this.shareResetTimer = window.setTimeout(() => {
-      this.shareBtnLabel.textContent = 'PARTAGER';
+      this.shareBtn.textContent = 'Partager';
       this.shareResetTimer = null;
     }, 1800);
   }
 
-  /** Synchronise instantanément tous les indicateurs du HUD et l'overlay Game Over */
+  /** Synchronise le HUD minimaliste, les 20 crans vitaux et la carte Game Over */
   public render(snapshot: HudSnapshot): void {
     const {
       state,
@@ -523,7 +487,7 @@ export class ScreensView {
     this.muteBtn.innerHTML = muted ? Icons.soundOff() : Icons.soundOn();
     this.muteBtn.classList.toggle('is-muted', muted);
 
-    // Onglets de mode
+    // Sélecteur Classique / Jour
     const isDaily = state.mode === 'daily';
     this.modeClassicBtn.classList.toggle('is-active', !isDaily);
     this.modeClassicBtn.setAttribute('aria-selected', String(!isDaily));
@@ -531,74 +495,55 @@ export class ScreensView {
     this.modeDailyBtn.setAttribute('aria-selected', String(isDaily));
 
     const dailyDone = Boolean(todayDailyRecord?.completed);
-    this.dailyCheckBadge.classList.toggle('is-done', dailyDone);
-    this.dailyCheckBadge.textContent = dailyDone ? '✓' : '';
+    this.dailyDoneMark.textContent = dailyDone ? ' ✓' : '';
 
-    if (isDaily) {
-      if (dailyDone && !isOfficialDailyAttempt) {
-        this.modeContextLabel.textContent = `DÉFI ${todaySeed} · ENTRAÎNEMENT`;
-      } else {
-        this.modeContextLabel.textContent = `DÉFI ${todaySeed} · OFFICIEL`;
-      }
-    } else {
-      this.modeContextLabel.textContent = 'DONJON 4×4 · CLASSIQUE';
-    }
-
-    // Score & sous-label record
+    // Score brut, Combo & Étage
     this.scoreValueEl.textContent = formatNumberFr(state.score);
-    if (isDaily) {
-      if (todayDailyRecord?.completed) {
-        this.scoreSubEl.textContent = `OFFICIEL ${formatNumberFr(todayDailyRecord.officialScore)}`;
-      } else {
-        this.scoreSubEl.textContent = '1ER ESSAI DU JOUR';
+    this.floorValueEl.textContent = `Ét. ${state.floor}`;
+
+    if (state.combo > 1) {
+      this.comboValueEl.classList.remove('is-hidden');
+      this.comboValueEl.textContent = `×${state.combo}`;
+      this.comboValueEl.dataset['combo'] = String(state.combo);
+      if (state.combo > this.lastCombo) {
+        this.comboValueEl.classList.remove('is-popping');
+        void this.comboValueEl.offsetWidth;
+        this.comboValueEl.classList.add('is-popping');
       }
     } else {
-      const liveBest = Math.max(bestClassicScore, state.score);
-      this.scoreSubEl.textContent = `RECORD ${formatNumberFr(liveBest)}`;
-    }
-
-    // Combo + points de grâce (2 tours)
-    this.comboValueEl.textContent = `×${state.combo}`;
-    this.comboBadgeEl.className = `stat-card stat-combo combo-level-${state.combo}`;
-    if (state.combo > this.lastCombo) {
-      this.comboBadgeEl.classList.remove('is-popping');
-      void this.comboBadgeEl.offsetWidth;
-      this.comboBadgeEl.classList.add('is-popping');
+      this.comboValueEl.classList.add('is-hidden');
     }
     this.lastCombo = state.combo;
 
-    this.graceDot1.classList.toggle(
-      'is-lit',
-      state.combo > 1 && state.comboGrace >= 1,
-    );
-    this.graceDot2.classList.toggle(
-      'is-lit',
-      state.combo > 1 && state.comboGrace >= 2,
-    );
+    // Sous-ligne discrète (record ou statut du défi)
+    if (isDaily) {
+      if (todayDailyRecord?.completed && !isOfficialDailyAttempt) {
+        this.metaLineEl.textContent = `${todaySeed} · Entraînement (${formatNumberFr(todayDailyRecord.officialScore)})`;
+      } else {
+        this.metaLineEl.textContent = `Défi ${todaySeed}`;
+      }
+    } else {
+      const liveBest = Math.max(bestClassicScore, state.score);
+      this.metaLineEl.textContent = `Record ${formatNumberFr(liveBest)}`;
+    }
 
-    // Étage + progression sur 15 tours
-    this.floorValueEl.textContent = String(state.floor);
-    const turnInFloor = state.turn % TURNS_PER_FLOOR;
-    const progressPct = (turnInFloor / TURNS_PER_FLOOR) * 100;
-    this.floorProgressFill.style.width = `${progressPct}%`;
-
-    // Barres PV & Bouclier
+    // Crans physiques PV (10 segments)
     this.hpTextEl.textContent = `${state.hp}/${state.maxHp}`;
-    const hpPct = Math.max(0, Math.min(100, (state.hp / state.maxHp) * 100));
-    this.hpFillEl.style.width = `${hpPct}%`;
-    this.hpCardEl.classList.toggle(
+    this.hpBlockEl.classList.toggle(
       'is-critical',
       !state.isGameOver && state.hp <= 3,
     );
+    for (let i = 0; i < this.hpNotches.length; i++) {
+      this.hpNotches[i]?.classList.toggle('is-filled', i < state.hp);
+    }
 
+    // Crans physiques Bouclier (10 segments)
     this.shieldTextEl.textContent = `${state.shield}/${state.maxShield}`;
-    const shieldPct = Math.max(
-      0,
-      Math.min(100, (state.shield / state.maxShield) * 100),
-    );
-    this.shieldFillEl.style.width = `${shieldPct}%`;
+    for (let i = 0; i < this.shieldNotches.length; i++) {
+      this.shieldNotches[i]?.classList.toggle('is-filled', i < state.shield);
+    }
 
-    // Overlay Game Over
+    // Carte imprimée Game Over
     if (state.isGameOver) {
       this.gameOverOverlay.classList.remove('is-hidden');
       this.goScoreEl.textContent = formatNumberFr(state.score);
@@ -606,25 +551,17 @@ export class ScreensView {
       this.goTurnsEl.textContent = String(state.turn);
 
       if (isDaily) {
-        this.goSubtitleEl.textContent = snapshot.lockedOfficialDaily
-          ? `Défi ${state.dailySeed ?? todaySeed} — Score officiel validé`
-          : `Défi ${state.dailySeed ?? todaySeed} — Session d’entraînement`;
+        this.goNoteEl.textContent = snapshot.lockedOfficialDaily
+          ? `Défi ${state.dailySeed ?? todaySeed} — Score officiel enregistré`
+          : `Défi ${state.dailySeed ?? todaySeed} — Entraînement`;
+      } else if (snapshot.isNewBestClassic) {
+        this.goNoteEl.textContent = 'Nouveau record personnel';
       } else {
-        this.goSubtitleEl.textContent = `Mode Classique · Record ${formatNumberFr(bestClassicScore)} pts`;
-      }
-
-      if (snapshot.isNewBestClassic) {
-        this.goBadgeEl.textContent = 'NOUVEAU RECORD';
-        this.goBadgeEl.classList.remove('is-hidden');
-      } else if (snapshot.lockedOfficialDaily) {
-        this.goBadgeEl.textContent = 'DÉFI DU JOUR TERMINÉ';
-        this.goBadgeEl.classList.remove('is-hidden');
-      } else {
-        this.goBadgeEl.classList.add('is-hidden');
+        this.goNoteEl.textContent = `Classique · Record ${formatNumberFr(bestClassicScore)} pts`;
       }
     } else {
       this.gameOverOverlay.classList.add('is-hidden');
-      this.shareBtnLabel.textContent = 'PARTAGER';
+      this.shareBtn.textContent = 'Partager';
     }
   }
 }

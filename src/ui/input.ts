@@ -3,6 +3,8 @@ import { GRID_SIZE, type Direction, type GridIndex, type GridPos } from '../engi
 export interface InputCallbacks {
   readonly onDirection: (direction: Direction) => void;
   readonly onFirstGesture: () => void;
+  readonly onPressStart?: () => void;
+  readonly onPressEnd?: () => void;
   readonly onQuickRestart: () => void;
   readonly onCloseModal: () => void;
   readonly getHeroPos: () => GridPos;
@@ -81,6 +83,9 @@ export class InputController {
     this.activePointerId = e.pointerId;
     this.startX = e.clientX;
     this.startY = e.clientY;
+    if (!this.callbacks.isModalOpen() && !this.callbacks.isGameOver()) {
+      this.callbacks.onPressStart?.();
+    }
   };
 
   private readonly handlePointerUp = (e: PointerEvent): void => {
@@ -89,6 +94,7 @@ export class InputController {
     }
     this.pointerActive = false;
     this.activePointerId = null;
+    this.callbacks.onPressEnd?.();
 
     if (this.callbacks.isModalOpen() || this.callbacks.isGameOver()) {
       return;
@@ -130,6 +136,7 @@ export class InputController {
   private readonly handlePointerCancel = (): void => {
     this.pointerActive = false;
     this.activePointerId = null;
+    this.callbacks.onPressEnd?.();
   };
 
   private resolveBoardCellAt(clientX: number, clientY: number): GridPos | null {
