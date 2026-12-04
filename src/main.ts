@@ -9,6 +9,7 @@ import {
 } from './engine/grid';
 import { getDailySeedFromDate } from './engine/prng';
 import {
+  ACHIEVEMENT_CATALOG,
   HERO_CLASS_CATALOG,
   type Direction,
   type GameState,
@@ -37,11 +38,15 @@ class FourfoldApp {
   private state: GameState;
   private swapArmed = false;
   private isOfficialDailyAttempt = false;
+  private announcedLiveRecord = false;
+  private runBaselineBest = 0;
   private lastRunFlags: {
     isNewBestClassic: boolean;
+    previousBestScore: number;
     lockedOfficialDaily: boolean;
   } = {
     isNewBestClassic: false,
+    previousBestScore: 0,
     lockedOfficialDaily: false,
   };
 
@@ -56,6 +61,7 @@ class FourfoldApp {
       onStartDaily: () => this.startOrResumeDailyRun(),
       onOpenScreen: (screen) => this.openScreen(screen),
       onChooseSeal: (sealId) => this.handleChooseSeal(sealId),
+      onSkipTutorial: () => this.skipTutorial(),
       onRestart: () => this.restartCurrentMode(),
       onToggleMute: () => this.toggleMute(),
       onToggleHaptics: () => this.toggleHaptics(),
@@ -65,7 +71,6 @@ class FourfoldApp {
 
     this.renderer = new BoardRenderer(this.screens.boardMountEl);
 
-    // Prépare un état initial sans écraser une sauvegarde existante, et ouvre sur le Menu Principal
     const restored = this.findContinuableRun();
     if (restored) {
       this.state = restored.state;
@@ -76,6 +81,12 @@ class FourfoldApp {
         heroClass: this.storage.getData().selectedClass,
       });
     }
+    this.runBaselineBest = this.storage.getData().bestScore;
+    this.announcedLiveRecord =
+      this.state.mode === 'classic' &&
+      this.runBaselineBest > 0 &&
+      this.state.score > this.runBaselineBest;
+
     this.renderer.renderInitial(this.state);
     this.syncHud();
 
@@ -96,7 +107,10 @@ class FourfoldApp {
         onCloseModal: () => {
           if (this.screens.isRulesOpen()) {
             this.screens.closeRules();
-          } else if (this.activeScreen !== 'menu' && this.activeScreen !== 'game') {
+          } else if (
+            this.activeScreen !== 'menu' &&
+            this.activeScreen !== 'game'
+          ) {
             this.openScreen('menu');
           }
         },
@@ -111,7 +125,6 @@ class FourfoldApp {
     );
   }
 
-  /** Cherche une partie en cours (Classique ou Défi du jour d'aujourd'hui) */
   private findContinuableRun(): {
     readonly state: GameState;
     readonly isOfficialDaily: boolean;
@@ -164,6 +177,12 @@ class FourfoldApp {
     this.syncHud();
   }
 
+  private skipTutorial(): void {
+    this.sound.playUiTap();
+    this.storage.completeTutorial();
+    this.syncHud();
+  }
+
   private continueActiveRun(): void {
     const found = this.findContinuableRun();
     if (!found) {
@@ -174,8 +193,14 @@ class FourfoldApp {
     this.swapArmed = false;
     this.state = found.state;
     this.isOfficialDailyAttempt = found.isOfficialDaily;
+    this.runBaselineBest = this.storage.getData().bestScore;
+    this.announcedLiveRecord =
+      this.state.mode === 'classic' &&
+      this.runBaselineBest > 0 &&
+      this.state.score > this.runBaselineBest;
     this.lastRunFlags = {
       isNewBestClassic: false,
+      previousBestScore: this.runBaselineBest,
       lockedOfficialDaily: false,
     };
     this.activeScreen = 'game';
@@ -191,8 +216,11 @@ class FourfoldApp {
 
     this.swapArmed = false;
     this.isOfficialDailyAttempt = false;
+    this.runBaselineBest = this.storage.getData().bestScore;
+    this.announcedLiveRecord = false;
     this.lastRunFlags = {
       isNewBestClassic: false,
+      previousBestScore: this.runBaselineBest,
       lockedOfficialDaily: false,
     };
     this.state = createInitialGameState({
@@ -210,8 +238,10 @@ class FourfoldApp {
     this.haptics.medium();
     this.storage.setLastMode('daily');
     this.swapArmed = false;
+    this.announcedLiveRecord = false;
     this.lastRunFlags = {
       isNewBestClassic: false,
+      previousBestScore: 0,
       lockedOfficialDaily: false,
     };
 
@@ -276,6 +306,7 @@ class FourfoldApp {
     this.sound.playUiTap();
     this.haptics.light();
     this.swapArmed = false;
+    this.announcedLiveRecord = false;
 
     const mode = this.state.mode;
     if (mode === 'daily') {
@@ -293,6 +324,7 @@ class FourfoldApp {
       );
       this.lastRunFlags = {
         isNewBestClassic: false,
+        previousBestScore: 0,
         lockedOfficialDaily: false,
       };
       this.state = createInitialGameState({ mode: 'daily', dailySeed: today });
@@ -302,8 +334,10 @@ class FourfoldApp {
         state: this.state,
       });
     } else {
+      this.runBaselineBest = this.storage.getData().bestScore;
       this.lastRunFlags = {
         isNewBestClassic: false,
+        previousBestScore: this.runBaselineBest,
         lockedOfficialDaily: false,
       };
       this.state = createInitialGameState({
@@ -338,6 +372,8 @@ class FourfoldApp {
   private resetAllData(): void {
     this.sound.playUiTap();
     this.storage.resetAllData();
+    this.runBaselineBest = 0;
+    this.announcedLiveRecord = false;
     this.state = createInitialGameState({ mode: 'classic', heroClass: 'knight' });
     this.renderer.renderInitial(this.state);
     this.syncHud();
@@ -381,13 +417,56 @@ class FourfoldApp {
     this.state = result.state;
     this.renderer.applyMoveResult(result);
     this.triggerFeedbackForMove(result);
-    this.storage.evaluateClassUnlocks(this.state);
+
+    // Progression automatique du tutoriel de la 1ère partie (3 coups)
+    if (!this.storage.hasCompletedTutorial() && this.state.turn >= 3) {
+      this.storage.completeTutorial();
+    }
+
+    // Détection en direct d'un Nouveau Record Classique
+    if (
+      this.state.mode === 'classic' &&
+      !this.state.isGameOver &&
+      !this.announcedLiveRecord &&
+      this.runBaselineBest > 0 &&
+      this.state.score > this.runBaselineBest
+    ) {
+      this.announcedLiveRecord = true;
+      this.sound.playNewRecord();
+      this.haptics.heavy();
+      this.screens.showToast(
+        'Nouveau Record !',
+        `${formatNumberFr(this.state.score)} pts — ancien record battu`,
+        'record',
+      );
+    }
+
+    // Évaluation en direct des classes débloquées & Succès
+    const newClasses = this.storage.evaluateClassUnlocks(this.state);
+    const newAchievements = this.storage.evaluateAchievements(this.state);
+
+    if (newClasses.length > 0) {
+      const clsName = HERO_CLASS_CATALOG[newClasses[0]!].name;
+      this.sound.playAchievement();
+      this.screens.showToast(
+        `Classe débloquée : ${clsName}`,
+        'Disponible dans Nouvelle Partie',
+        'record',
+      );
+    } else if (newAchievements.length > 0) {
+      const ach = ACHIEVEMENT_CATALOG[newAchievements[0]!];
+      this.sound.playAchievement();
+      this.screens.showToast(`Succès : ${ach.name}`, ach.description, 'achievement');
+    }
 
     if (this.state.isGameOver) {
       this.lastRunFlags = this.storage.recordCompletedRun(
         this.state,
         this.isOfficialDailyAttempt,
       );
+      if (this.lastRunFlags.isNewBestClassic) {
+        this.sound.playNewRecord();
+      }
     } else {
       this.persistActiveState();
     }
@@ -492,12 +571,18 @@ class FourfoldApp {
       continueSummary = `${label} · Ét. ${s.floor} · ${formatNumberFr(s.score)} pts`;
     }
 
+    const tutorialStep =
+      !persisted.hasCompletedTutorial && this.state.turn < 3
+        ? this.state.turn
+        : null;
+
     this.screens.render({
       activeScreen: this.activeScreen,
       state: this.state,
       persisted,
       hasContinuableRun: continuable !== null,
       continueSummary,
+      tutorialStep,
       todaySeed: today,
       todayDailyRecord: this.storage.getDailyRecord(today),
       isOfficialDailyAttempt: this.isOfficialDailyAttempt,
@@ -505,6 +590,7 @@ class FourfoldApp {
       muted: this.sound.isMuted(),
       hapticsEnabled: this.haptics.isEnabled(),
       isNewBestClassic: this.lastRunFlags.isNewBestClassic,
+      previousBestScore: this.lastRunFlags.previousBestScore,
       lockedOfficialDaily: this.lastRunFlags.lockedOfficialDaily,
     });
   }

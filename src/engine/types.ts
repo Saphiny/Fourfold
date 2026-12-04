@@ -322,3 +322,90 @@ export const HERO_CLASS_CATALOG: Readonly<
     unlockRule: 'Détruire 3 cibles avec une seule Bombe',
   },
 };
+
+export type AchievementId =
+  | 'first_blood'
+  | 'combo_master'
+  | 'bomber_trio'
+  | 'alchemist_brew'
+  | 'guardian_bane'
+  | 'deep_delver'
+  | 'score_2500'
+  | 'tactician'
+  | 'blood_pact'
+  | 'daily_challenger';
+
+export interface AchievementDefinition {
+  readonly id: AchievementId;
+  readonly name: string;
+  readonly description: string;
+}
+
+export const ACHIEVEMENT_CATALOG: Readonly<
+  Record<AchievementId, AchievementDefinition>
+> = {
+  first_blood: {
+    id: 'first_blood',
+    name: 'Premier Sang',
+    description: 'Vaincre votre premier monstre.',
+  },
+  combo_master: {
+    id: 'combo_master',
+    name: 'Cadence Parfaite',
+    description: 'Atteindre un Combo ×5.',
+  },
+  bomber_trio: {
+    id: 'bomber_trio',
+    name: 'Artificier-né',
+    description: 'Détruire 3 cibles avec une seule Bombe.',
+  },
+  alchemist_brew: {
+    id: 'alchemist_brew',
+    name: 'Maître des Fioles',
+    description: 'Boire 5 Potions en une seule partie.',
+  },
+  guardian_bane: {
+    id: 'guardian_bane',
+    name: 'Tueur de Gardien',
+    description: 'Vaincre un Gardien d’Étage.',
+  },
+  deep_delver: {
+    id: 'deep_delver',
+    name: 'Plongeur',
+    description: 'Descendre jusqu’à l’Étage 4.',
+  },
+  score_2500: {
+    id: 'score_2500',
+    name: 'Collectionneur',
+    description: 'Dépasser 2 500 points en une partie.',
+  },
+  tactician: {
+    id: 'tactician',
+    name: 'Passe-Muraille',
+    description: 'Utiliser la Permutation tactique du Héros.',
+  },
+  blood_pact: {
+    id: 'blood_pact',
+    name: 'Pacte de Sang',
+    description: 'Activer un Autel de Sang.',
+  },
+  daily_challenger: {
+    id: 'daily_challenger',
+    name: 'Rendez-vous Quotidien',
+    description: 'Terminer un Défi du jour.',
+  },
+};
+
+export const ALL_ACHIEVEMENT_IDS: readonly AchievementId[] = [
+  'first_blood',
+  'combo_master',
+  'bomber_trio',
+  'alchemist_brew',
+  'guardian_bane',
+  'deep_delver',
+  'score_2500',
+  'tactician',
+  'blood_pact',
+  'daily_challenger',
+];
+

@@ -1,5 +1,12 @@
 import { getDailySeedFromDate } from '../engine/prng';
-import type { DailySeed, GameMode, GameState, HeroClassId } from '../engine/types';
+import {
+  ALL_ACHIEVEMENT_IDS,
+  type AchievementId,
+  type DailySeed,
+  type GameMode,
+  type GameState,
+  type HeroClassId,
+} from '../engine/types';
 
 const STORAGE_KEY = 'fourfold.save.v1';
 const MAX_LEADERBOARD_ENTRIES = 10;
@@ -33,9 +40,11 @@ export interface PersistedData {
   readonly totalTurns: number;
   readonly muted: boolean;
   readonly hapticsEnabled: boolean;
+  readonly hasCompletedTutorial: boolean;
   readonly lastMode: GameMode;
   readonly selectedClass: HeroClassId;
   readonly unlockedClasses: readonly HeroClassId[];
+  readonly unlockedAchievements: readonly AchievementId[];
   readonly leaderboard: readonly LeaderboardEntry[];
   readonly dailyRecords: Readonly<Record<string, DailyRunRecord>>;
   readonly activeClassicState: GameState | null;
@@ -49,9 +58,11 @@ const DEFAULT_DATA: PersistedData = {
   totalTurns: 0,
   muted: false,
   hapticsEnabled: true,
+  hasCompletedTutorial: false,
   lastMode: 'classic',
   selectedClass: 'knight',
   unlockedClasses: ['knight'],
+  unlockedAchievements: [],
   leaderboard: [],
   dailyRecords: {},
   activeClassicState: null,
@@ -64,6 +75,13 @@ function isObject(val: unknown): val is Record<string, unknown> {
 
 function isHeroClassId(val: unknown): val is HeroClassId {
   return val === 'knight' || val === 'alchemist' || val === 'artificer';
+}
+
+function isAchievementId(val: unknown): val is AchievementId {
+  return (
+    typeof val === 'string' &&
+    (ALL_ACHIEVEMENT_IDS as readonly string[]).includes(val)
+  );
 }
 
 function isValidSavedGameState(val: unknown): val is GameState {
@@ -89,7 +107,7 @@ function isValidSavedGameState(val: unknown): val is GameState {
 
 /**
  * Service de persistance hors-ligne localStorage avec repli mémoire sécurisé.
- * Gère le classement local Top 10, le Défi du Jour, les Pions débloqués et les réglages.
+ * Gère le classement local Top 10, le Défi du Jour, les Succès, le Tutoriel et les Pions.
  */
 export class StorageService {
   private memoryCache: PersistedData;
@@ -126,6 +144,10 @@ export class StorageService {
         typeof parsed['hapticsEnabled'] === 'boolean'
           ? parsed['hapticsEnabled']
           : true;
+      const hasCompletedTutorial =
+        typeof parsed['hasCompletedTutorial'] === 'boolean'
+          ? parsed['hasCompletedTutorial']
+          : gamesPlayed > 0;
       const lastMode: GameMode =
         parsed['lastMode'] === 'daily' ? 'daily' : 'classic';
 
@@ -138,6 +160,16 @@ export class StorageService {
         }
       }
       const unlockedClasses = Array.from(unlockedSet);
+
+      const achSet = new Set<AchievementId>();
+      if (Array.isArray(parsed['unlockedAchievements'])) {
+        for (const item of parsed['unlockedAchievements']) {
+          if (isAchievementId(item)) {
+            achSet.add(item);
+          }
+        }
+      }
+      const unlockedAchievements = Array.from(achSet);
 
       const rawSelected = parsed['selectedClass'];
       const selectedClass: HeroClassId =
@@ -217,9 +249,11 @@ export class StorageService {
         totalTurns,
         muted,
         hapticsEnabled,
+        hasCompletedTutorial,
         lastMode,
         selectedClass,
         unlockedClasses,
+        unlockedAchievements,
         leaderboard,
         dailyRecords,
         activeClassicState,
@@ -251,10 +285,7 @@ export class StorageService {
   }
 
   public setMuted(muted: boolean): void {
-    this.writeToDisk({
-      ...this.memoryCache,
-      muted,
-    });
+    this.writeToDisk({ ...this.memoryCache, muted });
   }
 
   public isHapticsEnabled(): boolean {
@@ -262,30 +293,30 @@ export class StorageService {
   }
 
   public setHapticsEnabled(enabled: boolean): void {
-    this.writeToDisk({
-      ...this.memoryCache,
-      hapticsEnabled: enabled,
-    });
+    this.writeToDisk({ ...this.memoryCache, hapticsEnabled: enabled });
+  }
+
+  public hasCompletedTutorial(): boolean {
+    return this.memoryCache.hasCompletedTutorial;
+  }
+
+  public completeTutorial(): void {
+    if (this.memoryCache.hasCompletedTutorial) return;
+    this.writeToDisk({ ...this.memoryCache, hasCompletedTutorial: true });
   }
 
   public setLastMode(mode: GameMode): void {
-    this.writeToDisk({
-      ...this.memoryCache,
-      lastMode: mode,
-    });
+    this.writeToDisk({ ...this.memoryCache, lastMode: mode });
   }
 
   public setSelectedClass(heroClass: HeroClassId): void {
     if (!this.memoryCache.unlockedClasses.includes(heroClass)) {
       return;
     }
-    this.writeToDisk({
-      ...this.memoryCache,
-      selectedClass: heroClass,
-    });
+    this.writeToDisk({ ...this.memoryCache, selectedClass: heroClass });
   }
 
-  /** Efface toutes les sauvegardes, classements et déblocages locaux */
+  /** Efface toutes les sauvegardes, classements, succès et déblocages locaux */
   public resetAllData(): void {
     this.writeToDisk({
       ...DEFAULT_DATA,
@@ -317,24 +348,50 @@ export class StorageService {
     return newlyUnlocked;
   }
 
+  /** Évalue et persiste les Succès débloqués pendant ou à la fin d'une partie */
+  public evaluateAchievements(state: GameState): readonly AchievementId[] {
+    const current = new Set<AchievementId>(
+      this.memoryCache.unlockedAchievements,
+    );
+    const newlyUnlocked: AchievementId[] = [];
+
+    const check = (id: AchievementId, condition: boolean): void => {
+      if (condition && !current.has(id)) {
+        current.add(id);
+        newlyUnlocked.push(id);
+      }
+    };
+
+    check('first_blood', state.stats.monstersSlain >= 1);
+    check('combo_master', state.stats.maxComboReached >= 5);
+    check('bomber_trio', state.stats.maxBombHits >= 3);
+    check('alchemist_brew', state.stats.potionsDrunk >= 5);
+    check('guardian_bane', state.stats.guardiansSlain >= 1);
+    check('deep_delver', state.floor >= 4);
+    check('score_2500', state.score >= 2500);
+    check('tactician', state.stats.swapsUsed >= 1);
+    check('blood_pact', state.stats.altarsUsed >= 1);
+    check(
+      'daily_challenger',
+      state.mode === 'daily' && state.isGameOver && state.turn > 0,
+    );
+
+    if (newlyUnlocked.length > 0) {
+      this.writeToDisk({
+        ...this.memoryCache,
+        unlockedAchievements: Array.from(current),
+      });
+    }
+    return newlyUnlocked;
+  }
+
   public getDailyRecord(date: DailySeed): DailyRunRecord | null {
     return this.memoryCache.dailyRecords[date] ?? null;
   }
 
   public saveActiveClassic(state: GameState | null): void {
-    const bestScore =
-      state !== null
-        ? Math.max(this.memoryCache.bestScore, state.score)
-        : this.memoryCache.bestScore;
-    const bestFloor =
-      state !== null
-        ? Math.max(this.memoryCache.bestFloor, state.floor)
-        : this.memoryCache.bestFloor;
-
     this.writeToDisk({
       ...this.memoryCache,
-      bestScore,
-      bestFloor,
       activeClassicState: state,
     });
   }
@@ -349,9 +406,16 @@ export class StorageService {
   public recordCompletedRun(
     state: GameState,
     isOfficialDailyAttempt: boolean,
-  ): { readonly isNewBestClassic: boolean; readonly lockedOfficialDaily: boolean } {
+  ): {
+    readonly isNewBestClassic: boolean;
+    readonly previousBestScore: number;
+    readonly lockedOfficialDaily: boolean;
+  } {
     this.evaluateClassUnlocks(state);
+    this.evaluateAchievements(state);
+
     const prev = this.memoryCache;
+    const previousBestScore = prev.bestScore;
     let bestScore = prev.bestScore;
     let bestFloor = prev.bestFloor;
     let isNewBestClassic = false;
@@ -359,7 +423,7 @@ export class StorageService {
     let nextLeaderboard = [...prev.leaderboard];
 
     if (state.mode === 'classic') {
-      if (state.score > prev.bestScore) {
+      if (state.score > prev.bestScore && state.score > 0) {
         isNewBestClassic = true;
       }
       bestScore = Math.max(prev.bestScore, state.score);
@@ -415,6 +479,6 @@ export class StorageService {
         state.mode === 'daily' ? null : prev.activeDailySession,
     });
 
-    return { isNewBestClassic, lockedOfficialDaily };
+    return { isNewBestClassic, previousBestScore, lockedOfficialDaily };
   }
 }

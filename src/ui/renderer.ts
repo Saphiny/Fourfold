@@ -517,7 +517,7 @@ export class BoardRenderer {
 
       window.setTimeout(() => {
         anchor.remove();
-      }, 720);
+      }, 1280);
     }
   }
 }

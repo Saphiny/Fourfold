@@ -1,4 +1,6 @@
 import {
+  ACHIEVEMENT_CATALOG,
+  ALL_ACHIEVEMENT_IDS,
   HERO_CLASS_CATALOG,
   HERO_MAX_SHIELD,
   SEAL_CATALOG,
@@ -22,12 +24,15 @@ export type ActiveScreen =
   | 'settings'
   | 'game';
 
+export type ToastTone = 'achievement' | 'record';
+
 export interface ScreensCallbacks {
   readonly onContinue: () => void;
   readonly onStartNewGameWithClass: (heroClass: HeroClassId) => void;
   readonly onStartDaily: () => void;
   readonly onOpenScreen: (screen: ActiveScreen) => void;
   readonly onChooseSeal: (sealId: SealId) => void;
+  readonly onSkipTutorial: () => void;
   readonly onRestart: () => void;
   readonly onToggleMute: () => void;
   readonly onToggleHaptics: () => void;
@@ -45,6 +50,7 @@ export interface HudSnapshot {
   readonly persisted: PersistedData;
   readonly hasContinuableRun: boolean;
   readonly continueSummary: string;
+  readonly tutorialStep: number | null;
   readonly todaySeed: DailySeed;
   readonly todayDailyRecord: DailyRunRecord | null;
   readonly isOfficialDailyAttempt: boolean;
@@ -52,15 +58,46 @@ export interface HudSnapshot {
   readonly muted: boolean;
   readonly hapticsEnabled: boolean;
   readonly isNewBestClassic?: boolean;
+  readonly previousBestScore?: number;
   readonly lockedOfficialDaily?: boolean;
 }
 
+const SCREEN_DEPTH: Readonly<Record<ActiveScreen, number>> = {
+  menu: 0,
+  'class-select': 1,
+  leaderboard: 1,
+  settings: 1,
+  game: 2,
+};
+
+const TUTORIAL_STEPS: readonly {
+  readonly badge: string;
+  readonly text: string;
+  readonly actionText: string;
+}[] = [
+  {
+    badge: '1/3',
+    text: 'Glissez ou tapez une case adjacente au pion noir pour avancer : toute la traîne coulisse derrière vous.',
+    actionText: 'Passer',
+  },
+  {
+    badge: '2/3',
+    text: 'Le Bouclier bleu encaisse avant votre Vie. Enchaînez monstres parés, Or et Bombes pour monter le Combo ×5.',
+    actionText: 'Passer',
+  },
+  {
+    badge: '3/3',
+    text: 'Après 15 tours, un Escalier (↓) apparaît pour descendre. Barre dorée pleine : tapez le Héros pour permuter !',
+    actionText: 'Compris',
+  },
+];
+
 /**
  * Interface papier gravé & encre complète :
- * - Menu Principal au lancement (Continuer, Nouvelle Partie, Défi du jour, Classement, Réglages)
- * - Sélection de classe avant toute Nouvelle Partie
- * - Classement local (Top 10 Classique + Défis du jour) & Réglages (Son, Haptique, Règles, Reset)
- * - Écran de jeu minimaliste avec HUD intégré, Sceaux, Escalier, Jauges à crans et Game Over imprimé
+ * - Transitions glissées directionnelles entre toutes les pages (dans le thème 4x4)
+ * - Menu Principal, Choix de classe, Classement + Succès, Réglages
+ * - Tutoriel interactif en 3 étapes lors de la 1ère partie
+ * - Toasts imprimés (Succès & Nouveau Record) + mise en avant Nouveau Record en Game Over
  */
 export class ScreensView {
   public readonly rootEl: HTMLDivElement;
@@ -68,27 +105,30 @@ export class ScreensView {
 
   private readonly callbacks: ScreensCallbacks;
 
-  // Conteneurs des 5 écrans
-  private readonly menuScreenEl: HTMLElement;
-  private readonly classSelectScreenEl: HTMLElement;
-  private readonly leaderboardScreenEl: HTMLElement;
-  private readonly settingsScreenEl: HTMLElement;
-  private readonly gameScreenEl: HTMLDivElement;
+  private readonly screenEls: Record<ActiveScreen, HTMLElement>;
+  private currentDisplayedScreen: ActiveScreen = 'menu';
+  private transitionTimer: number | null = null;
+
+  // Toast global (Succès / Nouveau Record en direct)
+  private readonly toastEl: HTMLDivElement;
+  private toastTimer: number | null = null;
 
   // Menu Principal
   private readonly menuContinueBtn: HTMLButtonElement;
   private readonly menuContinueSubEl: HTMLSpanElement;
   private readonly menuDailySubEl: HTMLSpanElement;
+  private readonly menuLbSubEl: HTMLSpanElement;
 
   // Sélection de classe
   private readonly classSelectListEl: HTMLDivElement;
 
-  // Classement
+  // Classement & Succès
   private readonly lbSummaryEl: HTMLDivElement;
   private readonly lbTabClassicBtn: HTMLButtonElement;
   private readonly lbTabDailyBtn: HTMLButtonElement;
+  private readonly lbTabAchBtn: HTMLButtonElement;
   private readonly lbRowsEl: HTMLDivElement;
-  private leaderboardTab: 'classic' | 'daily' = 'classic';
+  private leaderboardTab: 'classic' | 'daily' | 'achievements' = 'classic';
 
   // Réglages
   private readonly settingSoundBtn: HTMLButtonElement;
@@ -107,6 +147,12 @@ export class ScreensView {
   private readonly sealTooltipEl: HTMLDivElement;
   private inspectedSealId: SealId | null = null;
 
+  // Tutoriel 1ère partie
+  private readonly tutorialBannerEl: HTMLDivElement;
+  private readonly tutorialStepEl: HTMLSpanElement;
+  private readonly tutorialTextEl: HTMLSpanElement;
+  private readonly tutorialSkipBtn: HTMLButtonElement;
+
   private readonly hpTextEl: HTMLSpanElement;
   private readonly hpSegsEl: HTMLDivElement;
   private hpNotches: HTMLSpanElement[] = [];
@@ -123,6 +169,8 @@ export class ScreensView {
   private readonly sealFloorLabel: HTMLParagraphElement;
 
   private readonly gameOverOverlay: HTMLDivElement;
+  private readonly gameOverCardEl: HTMLDivElement;
+  private readonly goRecordBannerEl: HTMLDivElement;
   private readonly goNoteEl: HTMLParagraphElement;
   private readonly goScoreEl: HTMLSpanElement;
   private readonly goFloorEl: HTMLSpanElement;
@@ -134,19 +182,30 @@ export class ScreensView {
   private lastCombo = 1;
   private renderedSealsKey = '';
   private renderedPendingSealKey = '';
+  private lastSnapshot: HudSnapshot | null = null;
 
   constructor(container: HTMLElement, callbacks: ScreensCallbacks) {
     this.callbacks = callbacks;
     this.rootEl = document.createElement('div');
     this.rootEl.className = 'app-shell';
 
+    const viewport = document.createElement('div');
+    viewport.className = 'screens-viewport';
+
+    // Toast global (Succès & Nouveau Record)
+    this.toastEl = document.createElement('div');
+    this.toastEl.id = 'game-toast';
+    this.toastEl.className = 'game-toast is-hidden';
+    this.toastEl.setAttribute('role', 'status');
+    this.toastEl.setAttribute('aria-live', 'polite');
+
     // -------------------------------------------------------------------------
     // ÉCRAN 1 : MENU PRINCIPAL
     // -------------------------------------------------------------------------
-    this.menuScreenEl = document.createElement('section');
-    this.menuScreenEl.id = 'main-menu-screen';
-    this.menuScreenEl.className = 'screen-panel menu-screen';
-    this.menuScreenEl.dataset['uiInteractive'] = 'true';
+    const menuScreenEl = document.createElement('section');
+    menuScreenEl.id = 'main-menu-screen';
+    menuScreenEl.className = 'screen-panel menu-screen is-active-screen';
+    menuScreenEl.dataset['uiInteractive'] = 'true';
 
     const menuHero = document.createElement('div');
     menuHero.className = 'menu-hero';
@@ -206,7 +265,13 @@ export class ScreensView {
     lbBtn.type = 'button';
     lbBtn.id = 'btn-menu-leaderboard';
     lbBtn.className = 'menu-btn';
-    lbBtn.innerHTML = `<span class="menu-btn-label">Classement</span><span class="menu-btn-sub">Records & Défis</span>`;
+    const lbLabel = document.createElement('span');
+    lbLabel.className = 'menu-btn-label';
+    lbLabel.textContent = 'Classement';
+    this.menuLbSubEl = document.createElement('span');
+    this.menuLbSubEl.className = 'menu-btn-sub tabular';
+    this.menuLbSubEl.textContent = 'Records & Succès 0/10';
+    lbBtn.append(lbLabel, this.menuLbSubEl);
     lbBtn.addEventListener('click', () =>
       callbacks.onOpenScreen('leaderboard'),
     );
@@ -227,15 +292,15 @@ export class ScreensView {
       lbBtn,
       settingsBtn,
     );
-    this.menuScreenEl.append(menuHero, menuNav);
+    menuScreenEl.append(menuHero, menuNav);
 
     // -------------------------------------------------------------------------
     // ÉCRAN 2 : CHOIX DE CLASSE (NOUVELLE PARTIE)
     // -------------------------------------------------------------------------
-    this.classSelectScreenEl = document.createElement('section');
-    this.classSelectScreenEl.id = 'class-select-screen';
-    this.classSelectScreenEl.className = 'screen-panel sub-screen is-hidden';
-    this.classSelectScreenEl.dataset['uiInteractive'] = 'true';
+    const classSelectScreenEl = document.createElement('section');
+    classSelectScreenEl.id = 'class-select-screen';
+    classSelectScreenEl.className = 'screen-panel sub-screen is-hidden';
+    classSelectScreenEl.dataset['uiInteractive'] = 'true';
 
     const csHead = this.buildSubScreenHeader(
       'Nouvelle Partie',
@@ -249,15 +314,15 @@ export class ScreensView {
     this.classSelectListEl = document.createElement('div');
     this.classSelectListEl.className = 'classes-list';
 
-    this.classSelectScreenEl.append(csHead, csIntro, this.classSelectListEl);
+    classSelectScreenEl.append(csHead, csIntro, this.classSelectListEl);
 
     // -------------------------------------------------------------------------
-    // ÉCRAN 3 : CLASSEMENT
+    // ÉCRAN 3 : CLASSEMENT & SUCCÈS
     // -------------------------------------------------------------------------
-    this.leaderboardScreenEl = document.createElement('section');
-    this.leaderboardScreenEl.id = 'leaderboard-screen';
-    this.leaderboardScreenEl.className = 'screen-panel sub-screen is-hidden';
-    this.leaderboardScreenEl.dataset['uiInteractive'] = 'true';
+    const leaderboardScreenEl = document.createElement('section');
+    leaderboardScreenEl.id = 'leaderboard-screen';
+    leaderboardScreenEl.className = 'screen-panel sub-screen is-hidden';
+    leaderboardScreenEl.dataset['uiInteractive'] = 'true';
 
     const lbHead = this.buildSubScreenHeader(
       'Classement',
@@ -269,44 +334,49 @@ export class ScreensView {
     this.lbSummaryEl.className = 'lb-summary-strip';
 
     const lbTabs = document.createElement('div');
-    lbTabs.className = 'lb-tabs';
+    lbTabs.className = 'lb-tabs lb-tabs-3';
+
     this.lbTabClassicBtn = document.createElement('button');
     this.lbTabClassicBtn.type = 'button';
     this.lbTabClassicBtn.id = 'btn-lb-classic';
     this.lbTabClassicBtn.className = 'lb-tab is-active';
-    this.lbTabClassicBtn.textContent = 'Top 10 Classique';
-    this.lbTabClassicBtn.addEventListener('click', () => {
-      this.leaderboardTab = 'classic';
-      this.lbTabClassicBtn.classList.add('is-active');
-      this.lbTabDailyBtn.classList.remove('is-active');
-      if (this.lastSnapshot) this.renderLeaderboard(this.lastSnapshot.persisted);
-    });
+    this.lbTabClassicBtn.textContent = 'Classique';
+    this.lbTabClassicBtn.addEventListener('click', () =>
+      this.switchLeaderboardTab('classic'),
+    );
 
     this.lbTabDailyBtn = document.createElement('button');
     this.lbTabDailyBtn.type = 'button';
     this.lbTabDailyBtn.id = 'btn-lb-daily';
     this.lbTabDailyBtn.className = 'lb-tab';
-    this.lbTabDailyBtn.textContent = 'Défis du jour';
-    this.lbTabDailyBtn.addEventListener('click', () => {
-      this.leaderboardTab = 'daily';
-      this.lbTabDailyBtn.classList.add('is-active');
-      this.lbTabClassicBtn.classList.remove('is-active');
-      if (this.lastSnapshot) this.renderLeaderboard(this.lastSnapshot.persisted);
-    });
-    lbTabs.append(this.lbTabClassicBtn, this.lbTabDailyBtn);
+    this.lbTabDailyBtn.textContent = 'Jour';
+    this.lbTabDailyBtn.addEventListener('click', () =>
+      this.switchLeaderboardTab('daily'),
+    );
+
+    this.lbTabAchBtn = document.createElement('button');
+    this.lbTabAchBtn.type = 'button';
+    this.lbTabAchBtn.id = 'btn-lb-achievements';
+    this.lbTabAchBtn.className = 'lb-tab';
+    this.lbTabAchBtn.textContent = 'Succès (0/10)';
+    this.lbTabAchBtn.addEventListener('click', () =>
+      this.switchLeaderboardTab('achievements'),
+    );
+
+    lbTabs.append(this.lbTabClassicBtn, this.lbTabDailyBtn, this.lbTabAchBtn);
 
     this.lbRowsEl = document.createElement('div');
     this.lbRowsEl.className = 'lb-rows';
 
-    this.leaderboardScreenEl.append(lbHead, this.lbSummaryEl, lbTabs, this.lbRowsEl);
+    leaderboardScreenEl.append(lbHead, this.lbSummaryEl, lbTabs, this.lbRowsEl);
 
     // -------------------------------------------------------------------------
     // ÉCRAN 4 : RÉGLAGES
     // -------------------------------------------------------------------------
-    this.settingsScreenEl = document.createElement('section');
-    this.settingsScreenEl.id = 'settings-screen';
-    this.settingsScreenEl.className = 'screen-panel sub-screen is-hidden';
-    this.settingsScreenEl.dataset['uiInteractive'] = 'true';
+    const settingsScreenEl = document.createElement('section');
+    settingsScreenEl.id = 'settings-screen';
+    settingsScreenEl.className = 'screen-panel sub-screen is-hidden';
+    settingsScreenEl.dataset['uiInteractive'] = 'true';
 
     const setHead = this.buildSubScreenHeader(
       'Réglages',
@@ -348,7 +418,7 @@ export class ScreensView {
 
     const resetRow = this.buildSettingRow(
       'Réinitialiser les données',
-      'Efface records, classement et classes',
+      'Efface records, succès et classes',
       'btn-setting-reset',
       'Effacer',
       () => {
@@ -367,14 +437,14 @@ export class ScreensView {
     this.settingResetBtn = resetRow.btn;
 
     setList.append(soundRow.row, hapticsRow.row, rulesRow.row, resetRow.row);
-    this.settingsScreenEl.append(setHead, setList);
+    settingsScreenEl.append(setHead, setList);
 
     // -------------------------------------------------------------------------
-    // ÉCRAN 5 : JEU (PLATEAU 4x4 + HUD + OVERLAYS)
+    // ÉCRAN 5 : JEU (PLATEAU 4x4 + HUD + TUTO + OVERLAYS)
     // -------------------------------------------------------------------------
-    this.gameScreenEl = document.createElement('div');
-    this.gameScreenEl.id = 'game-screen';
-    this.gameScreenEl.className = 'game-screen is-hidden';
+    const gameScreenEl = document.createElement('div');
+    gameScreenEl.id = 'game-screen';
+    gameScreenEl.className = 'screen-panel game-screen is-hidden';
 
     const header = document.createElement('header');
     header.className = 'hud-header';
@@ -449,7 +519,7 @@ export class ScreensView {
 
     this.metaLineEl = document.createElement('span');
     this.metaLineEl.className = 'meta-line tabular';
-    this.metaLineEl.textContent = 'Escalier 0/15';
+    this.metaLineEl.textContent = 'Escalier dans 15 t.';
 
     const toolsBtns = document.createElement('div');
     toolsBtns.className = 'tool-btn-group';
@@ -496,6 +566,34 @@ export class ScreensView {
 
     header.append(topStrip, this.sealsStripEl, this.sealTooltipEl);
 
+    // Bandeau tutoriel interactif (1ère partie uniquement)
+    this.tutorialBannerEl = document.createElement('div');
+    this.tutorialBannerEl.id = 'tutorial-banner';
+    this.tutorialBannerEl.className = 'tutorial-banner is-hidden';
+    this.tutorialBannerEl.dataset['uiInteractive'] = 'true';
+
+    this.tutorialStepEl = document.createElement('span');
+    this.tutorialStepEl.className = 'tutorial-step-num tabular';
+    this.tutorialStepEl.textContent = '1/3';
+
+    this.tutorialTextEl = document.createElement('span');
+    this.tutorialTextEl.className = 'tutorial-text';
+
+    this.tutorialSkipBtn = document.createElement('button');
+    this.tutorialSkipBtn.type = 'button';
+    this.tutorialSkipBtn.id = 'btn-tutorial-skip';
+    this.tutorialSkipBtn.className = 'tutorial-skip-btn';
+    this.tutorialSkipBtn.textContent = 'Passer';
+    this.tutorialSkipBtn.addEventListener('click', () =>
+      callbacks.onSkipTutorial(),
+    );
+
+    this.tutorialBannerEl.append(
+      this.tutorialStepEl,
+      this.tutorialTextEl,
+      this.tutorialSkipBtn,
+    );
+
     const mainArea = document.createElement('main');
     mainArea.className = 'arena-area';
 
@@ -525,14 +623,19 @@ export class ScreensView {
     sealCard.append(sealTitle, this.sealFloorLabel, this.sealChoicesWrap);
     this.sealOverlay.appendChild(sealCard);
 
-    // Overlay Game Over imprimé
+    // Overlay Game Over imprimé (avec mise en avant Nouveau Record)
     this.gameOverOverlay = document.createElement('div');
     this.gameOverOverlay.id = 'gameover-overlay';
     this.gameOverOverlay.className = 'gameover-overlay is-hidden';
     this.gameOverOverlay.dataset['uiInteractive'] = 'true';
 
-    const printedCard = document.createElement('div');
-    printedCard.className = 'gameover-card';
+    this.gameOverCardEl = document.createElement('div');
+    this.gameOverCardEl.className = 'gameover-card';
+
+    this.goRecordBannerEl = document.createElement('div');
+    this.goRecordBannerEl.id = 'gameover-record-banner';
+    this.goRecordBannerEl.className = 'new-record-banner is-hidden';
+    this.goRecordBannerEl.textContent = '★ NOUVEAU RECORD ★';
 
     const stamp = document.createElement('div');
     stamp.className = 'defeat-stamp';
@@ -602,8 +705,15 @@ export class ScreensView {
     goMenuLink.addEventListener('click', () => callbacks.onOpenScreen('menu'));
 
     goActions.append(replayBtn, this.shareBtn);
-    printedCard.append(stamp, this.goNoteEl, goStats, goActions, goMenuLink);
-    this.gameOverOverlay.appendChild(printedCard);
+    this.gameOverCardEl.append(
+      this.goRecordBannerEl,
+      stamp,
+      this.goNoteEl,
+      goStats,
+      goActions,
+      goMenuLink,
+    );
+    this.gameOverOverlay.appendChild(this.gameOverCardEl);
 
     this.boardMountEl.append(this.sealOverlay, this.gameOverOverlay);
     mainArea.appendChild(this.boardMountEl);
@@ -657,23 +767,107 @@ export class ScreensView {
     shieldBlock.append(shieldHead, shieldSegs);
 
     footer.append(this.hpBlockEl, shieldBlock);
-    this.gameScreenEl.append(header, mainArea, footer);
+    gameScreenEl.append(header, this.tutorialBannerEl, mainArea, footer);
 
-    // Modale Règles (accessible depuis Réglages et depuis le jeu)
-    this.rulesModalBackdrop = this.buildRulesModal();
+    this.screenEls = {
+      menu: menuScreenEl,
+      'class-select': classSelectScreenEl,
+      leaderboard: leaderboardScreenEl,
+      settings: settingsScreenEl,
+      game: gameScreenEl,
+    };
 
-    this.rootEl.append(
-      this.menuScreenEl,
-      this.classSelectScreenEl,
-      this.leaderboardScreenEl,
-      this.settingsScreenEl,
-      this.gameScreenEl,
-      this.rulesModalBackdrop,
+    viewport.append(
+      menuScreenEl,
+      classSelectScreenEl,
+      leaderboardScreenEl,
+      settingsScreenEl,
+      gameScreenEl,
     );
+
+    this.rulesModalBackdrop = this.buildRulesModal();
+    this.rootEl.append(viewport, this.toastEl, this.rulesModalBackdrop);
     container.appendChild(this.rootEl);
   }
 
-  private lastSnapshot: HudSnapshot | null = null;
+  private switchLeaderboardTab(tab: 'classic' | 'daily' | 'achievements'): void {
+    this.leaderboardTab = tab;
+    this.lbTabClassicBtn.classList.toggle('is-active', tab === 'classic');
+    this.lbTabDailyBtn.classList.toggle('is-active', tab === 'daily');
+    this.lbTabAchBtn.classList.toggle('is-active', tab === 'achievements');
+    if (this.lastSnapshot) {
+      this.renderLeaderboard(this.lastSnapshot.persisted);
+    }
+  }
+
+  /** Affiche un bandeau imprimé animé (Succès débloqué ou Nouveau Record en direct) */
+  public showToast(title: string, subtitle: string, tone: ToastTone): void {
+    this.toastEl.className = `game-toast toast-${tone}`;
+    this.toastEl.innerHTML = `<span class="toast-star">${tone === 'record' ? '★' : '✦'}</span><div class="toast-copy"><strong>${title}</strong><span>${subtitle}</span></div>`;
+
+    if (this.toastTimer !== null) {
+      window.clearTimeout(this.toastTimer);
+    }
+    this.toastTimer = window.setTimeout(() => {
+      this.toastEl.classList.add('is-hidden');
+      this.toastTimer = null;
+    }, 2800);
+  }
+
+  /** Transition glissée physique entre écrans (thème coulissement des dalles Fourfold) */
+  private transitionToScreen(next: ActiveScreen): void {
+    if (next === this.currentDisplayedScreen) {
+      return;
+    }
+
+    const prev = this.currentDisplayedScreen;
+    const prevEl = this.screenEls[prev];
+    const nextEl = this.screenEls[next];
+
+    const goingForward = SCREEN_DEPTH[next] >= SCREEN_DEPTH[prev];
+
+    // Nettoie toute transition en cours
+    if (this.transitionTimer !== null) {
+      window.clearTimeout(this.transitionTimer);
+      this.transitionTimer = null;
+    }
+    for (const [key, el] of Object.entries(this.screenEls)) {
+      el.classList.remove(
+        'anim-slide-in-right',
+        'anim-slide-out-left',
+        'anim-slide-in-left',
+        'anim-slide-out-right',
+      );
+      if (key !== prev && key !== next) {
+        el.classList.add('is-hidden');
+        el.classList.remove('is-active-screen');
+      }
+    }
+
+    nextEl.classList.remove('is-hidden');
+    nextEl.classList.add('is-active-screen');
+
+    if (goingForward) {
+      prevEl.classList.add('anim-slide-out-left');
+      nextEl.classList.add('anim-slide-in-right');
+    } else {
+      prevEl.classList.add('anim-slide-out-right');
+      nextEl.classList.add('anim-slide-in-left');
+    }
+
+    this.currentDisplayedScreen = next;
+
+    this.transitionTimer = window.setTimeout(() => {
+      prevEl.classList.add('is-hidden');
+      prevEl.classList.remove(
+        'is-active-screen',
+        'anim-slide-out-left',
+        'anim-slide-out-right',
+      );
+      nextEl.classList.remove('anim-slide-in-right', 'anim-slide-in-left');
+      this.transitionTimer = null;
+    }, 270);
+  }
 
   private buildSubScreenHeader(
     titleText: string,
@@ -804,7 +998,7 @@ export class ScreensView {
         iconHtml: Icons.monster('guardian'),
         toneClass: 'rule-stamp-guardian',
         heading: 'Gardien d’Étage (étages pairs)',
-        desc: 'Mini-boss couronné (force 9 à 14). Le vaincre au combat ou à la Bombe octroie un gros bonus de score, +3 Bouclier et désarme tous les pièges actifs.',
+        desc: 'Mini-boss couronné rouge sang (force 9 à 14). Le vaincre au combat ou à la Bombe octroie un gros bonus de score, +3 Bouclier et désarme tous les pièges actifs.',
       },
       {
         iconHtml: Icons.chest(false),
@@ -982,6 +1176,9 @@ export class ScreensView {
   }
 
   private renderLeaderboard(persisted: PersistedData): void {
+    const achCount = persisted.unlockedAchievements.length;
+    this.lbTabAchBtn.textContent = `Succès (${achCount}/${ALL_ACHIEVEMENT_IDS.length})`;
+
     this.lbSummaryEl.replaceChildren();
     const makeSum = (val: string, lbl: string): HTMLDivElement => {
       const box = document.createElement('div');
@@ -992,7 +1189,7 @@ export class ScreensView {
     this.lbSummaryEl.append(
       makeSum(formatNumberFr(persisted.bestScore), 'Record'),
       makeSum(`Ét. ${persisted.bestFloor}`, 'Profondeur'),
-      makeSum(String(persisted.gamesPlayed), 'Parties'),
+      makeSum(`${achCount}/${ALL_ACHIEVEMENT_IDS.length}`, 'Succès'),
     );
 
     this.lbRowsEl.replaceChildren();
@@ -1019,7 +1216,7 @@ export class ScreensView {
         `;
         this.lbRowsEl.appendChild(row);
       });
-    } else {
+    } else if (this.leaderboardTab === 'daily') {
       const dailies = Object.values(persisted.dailyRecords)
         .filter((r) => r.completed)
         .sort((a, b) => b.date.localeCompare(a.date))
@@ -1042,6 +1239,21 @@ export class ScreensView {
             <small>Défi ${rec.date}</small>
           </span>
           <span class="lb-floor tabular">Ét. ${rec.officialFloor}</span>
+        `;
+        this.lbRowsEl.appendChild(row);
+      }
+    } else {
+      for (const id of ALL_ACHIEVEMENT_IDS) {
+        const def = ACHIEVEMENT_CATALOG[id];
+        const unlocked = persisted.unlockedAchievements.includes(id);
+        const row = document.createElement('div');
+        row.className = `ach-row ${unlocked ? 'is-unlocked' : 'is-locked'}`;
+        row.innerHTML = `
+          <span class="ach-stamp">${unlocked ? '★' : '○'}</span>
+          <span class="lb-main">
+            <strong>${def.name}</strong>
+            <small>${def.description}</small>
+          </span>
         `;
         this.lbRowsEl.appendChild(row);
       }
@@ -1090,7 +1302,7 @@ export class ScreensView {
     }
   }
 
-  /** Synchronise l'écran actif et tous les états de l'interface */
+  /** Synchronise l'écran actif (avec transition glissée) et tous les états de l'interface */
   public render(snapshot: HudSnapshot): void {
     this.lastSnapshot = snapshot;
     const {
@@ -1099,6 +1311,7 @@ export class ScreensView {
       persisted,
       hasContinuableRun,
       continueSummary,
+      tutorialStep,
       todaySeed,
       todayDailyRecord,
       isOfficialDailyAttempt,
@@ -1107,21 +1320,7 @@ export class ScreensView {
       hapticsEnabled,
     } = snapshot;
 
-    // Affiche uniquement l'écran actif
-    this.menuScreenEl.classList.toggle('is-hidden', activeScreen !== 'menu');
-    this.classSelectScreenEl.classList.toggle(
-      'is-hidden',
-      activeScreen !== 'class-select',
-    );
-    this.leaderboardScreenEl.classList.toggle(
-      'is-hidden',
-      activeScreen !== 'leaderboard',
-    );
-    this.settingsScreenEl.classList.toggle(
-      'is-hidden',
-      activeScreen !== 'settings',
-    );
-    this.gameScreenEl.classList.toggle('is-hidden', activeScreen !== 'game');
+    this.transitionToScreen(activeScreen);
 
     // 1. Menu Principal
     this.menuContinueBtn.disabled = !hasContinuableRun;
@@ -1136,6 +1335,8 @@ export class ScreensView {
       this.menuDailySubEl.textContent = `${todaySeed} · Essai officiel`;
     }
 
+    this.menuLbSubEl.textContent = `Records & Succès ${persisted.unlockedAchievements.length}/${ALL_ACHIEVEMENT_IDS.length}`;
+
     // 2. Sélection de classe
     if (activeScreen === 'class-select') {
       this.renderClassSelectList(
@@ -1144,7 +1345,7 @@ export class ScreensView {
       );
     }
 
-    // 3. Classement
+    // 3. Classement & Succès
     if (activeScreen === 'leaderboard') {
       this.renderLeaderboard(persisted);
     }
@@ -1202,7 +1403,23 @@ export class ScreensView {
       }
     }
 
-    // Tampons Sceaux actifs (cliquables / tactiles pour afficher leur description)
+    // Bandeau tutoriel interactif (1ère partie)
+    if (
+      activeScreen === 'game' &&
+      !state.isGameOver &&
+      tutorialStep !== null &&
+      tutorialStep < TUTORIAL_STEPS.length
+    ) {
+      const stepInfo = TUTORIAL_STEPS[tutorialStep]!;
+      this.tutorialBannerEl.classList.remove('is-hidden');
+      this.tutorialStepEl.textContent = stepInfo.badge;
+      this.tutorialTextEl.textContent = stepInfo.text;
+      this.tutorialSkipBtn.textContent = stepInfo.actionText;
+    } else {
+      this.tutorialBannerEl.classList.add('is-hidden');
+    }
+
+    // Tampons Sceaux actifs (cliquables / tactiles)
     if (
       activeScreen !== 'game' ||
       (this.inspectedSealId !== null &&
@@ -1258,24 +1475,34 @@ export class ScreensView {
     // Overlay choix de Sceau
     this.renderSealDraftOverlay(state);
 
-    // Overlay Game Over
+    // Overlay Game Over (avec mise en avant spectaculaire du Nouveau Record)
     if (state.isGameOver) {
       this.gameOverOverlay.classList.remove('is-hidden');
       this.goScoreEl.textContent = formatNumberFr(state.score);
       this.goFloorEl.textContent = String(state.floor);
       this.goTurnsEl.textContent = String(state.turn);
 
+      const isRecord = Boolean(snapshot.isNewBestClassic);
+      this.gameOverCardEl.classList.toggle('is-new-record', isRecord);
+      this.goRecordBannerEl.classList.toggle('is-hidden', !isRecord);
+
       if (isDaily) {
         this.goNoteEl.textContent = snapshot.lockedOfficialDaily
           ? `Défi ${state.dailySeed ?? todaySeed} — Score officiel enregistré`
           : `Défi ${state.dailySeed ?? todaySeed} — Entraînement`;
-      } else if (snapshot.isNewBestClassic) {
-        this.goNoteEl.textContent = 'Nouveau record personnel';
+      } else if (isRecord) {
+        const prevBest = snapshot.previousBestScore ?? 0;
+        this.goNoteEl.textContent =
+          prevBest > 0
+            ? `Ancien record battu (${formatNumberFr(prevBest)} pts) !`
+            : 'Premier record gravé dans le marbre !';
       } else {
         this.goNoteEl.textContent = `${HERO_CLASS_CATALOG[state.heroClass].name} · Record ${formatNumberFr(persisted.bestScore)} pts`;
       }
     } else {
       this.gameOverOverlay.classList.add('is-hidden');
+      this.gameOverCardEl.classList.remove('is-new-record');
+      this.goRecordBannerEl.classList.add('is-hidden');
       this.shareBtn.textContent = 'Partager';
     }
   }
