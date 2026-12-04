@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <radialGradient id="heroGlow" cx="68%" cy="66%" r="48%">
+      <stop offset="0%" stop-color="#F5A623" stop-opacity="0.28" />
+      <stop offset="50%" stop-color="#F5A623" stop-opacity="0.06" />
+      <stop offset="100%" stop-color="#000000" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="heroTileBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#2D2112" />
+      <stop offset="100%" stop-color="#140F0A" />
+    </linearGradient>
+    <linearGradient id="monsterTileBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#291016" />
+      <stop offset="100%" stop-color="#15080C" />
+    </linearGradient>
+    <linearGradient id="stoneTileBg" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#171C26" />
+      <stop offset="100%" stop-color="#10131A" />
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#000000" />
+  <rect width="1024" height="1024" fill="url(#heroGlow)" />
+  <g>
+    <rect x="196" y="212" width="280" height="280" rx="46" fill="url(#stoneTileBg)" stroke="#242B38" stroke-width="5" />
+    <path d="M 336 298 L 390 352 L 336 406 L 282 352 Z" fill="none" stroke="#232A36" stroke-width="8" stroke-linejoin="round" />
+    <circle cx="336" cy="352" r="10" fill="#232A36" />
+  </g>
+  <g>
+    <rect x="516" y="212" width="280" height="280" rx="46" fill="url(#monsterTileBg)" stroke="#E53E51" stroke-width="7" />
+    <path d="M 594 286 L 634 316 L 678 316 L 718 286 L 730 360 L 656 426 L 582 360 Z" fill="#E53E51" />
+    <polygon points="610,342 646,356 618,368" fill="#17090D" />
+    <polygon points="702,342 666,356 694,368" fill="#17090D" />
+  </g>
+  <g>
+    <rect x="228" y="532" width="280" height="280" rx="46" fill="url(#stoneTileBg)" stroke="#2E261C" stroke-width="5" />
+    <path d="M 314 624 L 362 672 L 314 720" fill="none" stroke="#F5A623" stroke-opacity="0.32" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" />
+    <path d="M 374 624 L 422 672 L 374 720" fill="none" stroke="#F5A623" stroke-opacity="0.88" stroke-width="20" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+  <g>
+    <rect x="548" y="532" width="280" height="280" rx="46" fill="url(#heroTileBg)" stroke="#F5A623" stroke-width="10" />
+    <path d="M 632 612 L 688 594 L 744 612 L 744 686 L 688 752 L 632 686 Z" fill="#F6F1E7" />
+    <polygon points="652,652 724,652 718,672 658,672" fill="#18120B" />
+    <polygon points="679,666 697,666 697,726 688,738 679,726" fill="#18120B" />
+  </g>
+</svg>
