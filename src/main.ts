@@ -359,6 +359,7 @@ class FourfoldApp {
     if (this.activeScreen !== 'game' || this.state.pendingSealChoices !== null) {
       return;
     }
+    this.screens.clearSealTooltip();
 
     const usingSwap = this.swapArmed;
     const result = usingSwap

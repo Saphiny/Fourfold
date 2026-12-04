@@ -137,9 +137,6 @@ export class StorageService {
           }
         }
       }
-      if (bestFloor >= 4) {
-        unlockedSet.add('alchemist');
-      }
       const unlockedClasses = Array.from(unlockedSet);
 
       const rawSelected = parsed['selectedClass'];
@@ -302,7 +299,7 @@ export class StorageService {
     const current = new Set<HeroClassId>(this.memoryCache.unlockedClasses);
     const newlyUnlocked: HeroClassId[] = [];
 
-    if (state.floor >= 4 && !current.has('alchemist')) {
+    if (state.stats.potionsDrunk >= 5 && !current.has('alchemist')) {
       current.add('alchemist');
       newlyUnlocked.push('alchemist');
     }

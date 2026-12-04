@@ -104,6 +104,8 @@ export class ScreensView {
   private readonly floorValueEl: HTMLSpanElement;
   private readonly metaLineEl: HTMLSpanElement;
   private readonly sealsStripEl: HTMLDivElement;
+  private readonly sealTooltipEl: HTMLDivElement;
+  private inspectedSealId: SealId | null = null;
 
   private readonly hpTextEl: HTMLSpanElement;
   private readonly hpSegsEl: HTMLDivElement;
@@ -157,11 +159,7 @@ export class ScreensView {
     menuTitle.className = 'menu-title';
     menuTitle.textContent = 'Fourfold';
 
-    const menuTagline = document.createElement('p');
-    menuTagline.className = 'menu-tagline';
-    menuTagline.textContent = 'Micro-roguelike tactique 4×4';
-
-    menuHero.append(menuEmblem, menuTitle, menuTagline);
+    menuHero.append(menuEmblem, menuTitle);
 
     const menuNav = document.createElement('nav');
     menuNav.className = 'menu-nav';
@@ -491,7 +489,12 @@ export class ScreensView {
     this.sealsStripEl.id = 'hud-seals-strip';
     this.sealsStripEl.className = 'seals-strip is-hidden';
 
-    header.append(topStrip, this.sealsStripEl);
+    this.sealTooltipEl = document.createElement('div');
+    this.sealTooltipEl.id = 'seal-tooltip-box';
+    this.sealTooltipEl.className = 'seal-tooltip is-hidden';
+    this.sealTooltipEl.dataset['uiInteractive'] = 'true';
+
+    header.append(topStrip, this.sealsStripEl, this.sealTooltipEl);
 
     const mainArea = document.createElement('main');
     mainArea.className = 'arena-area';
@@ -782,26 +785,44 @@ export class ScreensView {
       {
         iconHtml: Icons.hero('knight'),
         toneClass: 'rule-stamp-hero',
-        heading: 'Glissez ou permutez',
-        desc: 'Déplacez le pion noir d’1 case. Barre dorée pleine : tapez le Héros pour permuter sans combat.',
+        heading: 'Déplacement & Permutation',
+        desc: 'Déplacez le pion noir d’1 case (swipe ou tap). La traîne derrière vous coulisse. Barre dorée pleine : tapez le Héros pour permuter avec une case adjacente sans combat.',
+      },
+      {
+        iconHtml: Icons.shield(),
+        toneClass: 'rule-stamp-shield',
+        heading: 'Combat, Bouclier & Combo ×5',
+        desc: 'Le Bouclier encaisse avant vos PV. Enchaînez monstres parés sans perte de PV, Or et Bombes pour monter jusqu’à ×5 (grâce de 2 tours).',
       },
       {
         iconHtml: Icons.stairs(),
         toneClass: 'rule-stamp-stairs',
         heading: 'Escaliers & Sceaux',
-        desc: 'Après 15 tours à l’étage, un Escalier apparaît : touchez-le pour descendre et choisir 1 Sceau passif.',
+        desc: 'Après 15 tours à un étage, un Escalier (↓) apparaît. Touchez-le pour descendre et choisir 1 Sceau passif (3 max). Touchez un Sceau en haut pour relire son effet.',
       },
       {
         iconHtml: Icons.monster('guardian'),
         toneClass: 'rule-stamp-guardian',
-        heading: 'Gardiens, Coffres & Autels',
-        desc: 'Aux étages pairs, le Gardien recharge +3 Bouclier. Coffres (Ét. 2+) et Autels de Sang (Ét. 3+).',
+        heading: 'Gardien d’Étage (étages pairs)',
+        desc: 'Mini-boss couronné (force 9 à 14). Le vaincre au combat ou à la Bombe octroie un gros bonus de score, +3 Bouclier et désarme tous les pièges actifs.',
+      },
+      {
+        iconHtml: Icons.chest(false),
+        toneClass: 'rule-stamp-chest',
+        heading: 'Coffre scellé (?, Étage 2+)',
+        desc: 'Contient soit un trésor (gros score + 2 PV ou 2 Bouclier), soit un Mimic embusqué. Indice visuel : un Mimic a une serrure rouge sang.',
+      },
+      {
+        iconHtml: Icons.altar(),
+        toneClass: 'rule-stamp-altar',
+        heading: 'Autel de Sang (-2, Étage 3+)',
+        desc: 'Sacrifie 2 PV (ignore le Bouclier) pour transformer tous les monstres présents sur la même ligne en pièces d’Or de même valeur.',
       },
       {
         iconHtml: Icons.bomb(),
         toneClass: 'rule-stamp-bomb',
         heading: 'Bombes & Pièges',
-        desc: 'La Bombe transmute monstres et pièges en Or. Les pics alternent chaque tour (+25 pts rétractés).',
+        desc: 'La Bombe explose en croix et transmute monstres et pièges en Or sans vous blesser. Les pièges à pics alternent chaque tour : dangereux actifs, +25 pts une fois rétractés.',
       },
     ];
 
@@ -849,6 +870,56 @@ export class ScreensView {
   public closeRules(): void {
     this.rulesOpen = false;
     this.rulesModalBackdrop.classList.add('is-hidden');
+  }
+
+  public clearSealTooltip(): void {
+    if (this.inspectedSealId === null) return;
+    this.inspectedSealId = null;
+    this.renderedSealsKey = '';
+    this.sealTooltipEl.classList.add('is-hidden');
+    if (this.lastSnapshot) {
+      this.render(this.lastSnapshot);
+    }
+  }
+
+  private toggleSealTooltip(sealId: SealId): void {
+    this.inspectedSealId = this.inspectedSealId === sealId ? null : sealId;
+    this.renderedSealsKey = '';
+    if (this.lastSnapshot) {
+      this.render(this.lastSnapshot);
+    }
+  }
+
+  private renderSealTooltip(): void {
+    if (this.inspectedSealId === null) {
+      this.sealTooltipEl.classList.add('is-hidden');
+      this.sealTooltipEl.replaceChildren();
+      return;
+    }
+    const def = SEAL_CATALOG[this.inspectedSealId];
+    this.sealTooltipEl.classList.remove('is-hidden');
+    this.sealTooltipEl.replaceChildren();
+
+    const iconWrap = document.createElement('span');
+    iconWrap.className = 'seal-tooltip-icon';
+    iconWrap.innerHTML = Icons.seal(this.inspectedSealId);
+
+    const copy = document.createElement('div');
+    copy.className = 'seal-tooltip-copy';
+    const strong = document.createElement('strong');
+    strong.textContent = def.name;
+    const p = document.createElement('p');
+    p.textContent = def.description;
+    copy.append(strong, p);
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'seal-tooltip-close';
+    closeBtn.setAttribute('aria-label', 'Fermer la description du sceau');
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', () => this.clearSealTooltip());
+
+    this.sealTooltipEl.append(iconWrap, copy, closeBtn);
   }
 
   private flashShareCopied(): void {
@@ -1131,23 +1202,38 @@ export class ScreensView {
       }
     }
 
-    // Tampons Sceaux actifs
-    const sealsKey = state.seals.join(',');
+    // Tampons Sceaux actifs (cliquables / tactiles pour afficher leur description)
+    if (
+      activeScreen !== 'game' ||
+      (this.inspectedSealId !== null &&
+        !state.seals.includes(this.inspectedSealId))
+    ) {
+      this.inspectedSealId = null;
+    }
+
+    const sealsKey = `${state.seals.join(',')}|${this.inspectedSealId ?? ''}`;
     if (sealsKey !== this.renderedSealsKey) {
       this.renderedSealsKey = sealsKey;
       this.sealsStripEl.replaceChildren();
       if (state.seals.length === 0) {
         this.sealsStripEl.classList.add('is-hidden');
+        this.sealTooltipEl.classList.add('is-hidden');
       } else {
         this.sealsStripEl.classList.remove('is-hidden');
         for (const id of state.seals) {
           const def = SEAL_CATALOG[id];
-          const item = document.createElement('span');
-          item.className = 'active-seal-tag';
-          item.title = def.description;
+          const isSelected = this.inspectedSealId === id;
+          const item = document.createElement('button');
+          item.type = 'button';
+          item.id = `btn-active-seal-${id}`;
+          item.className = `active-seal-tag ${isSelected ? 'is-selected' : ''}`;
+          item.setAttribute('aria-expanded', String(isSelected));
+          item.setAttribute('aria-label', `${def.name} : ${def.description}`);
           item.innerHTML = `<span class="seal-mini-svg">${Icons.seal(id)}</span><span>${def.shortTag}</span>`;
+          item.addEventListener('click', () => this.toggleSealTooltip(id));
           this.sealsStripEl.appendChild(item);
         }
+        this.renderSealTooltip();
       }
     }
 

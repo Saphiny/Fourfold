@@ -119,6 +119,7 @@ export type BoardGrid = [GridRow, GridRow, GridRow, GridRow];
 export interface GameStats {
   readonly monstersSlain: number;
   readonly guardiansSlain: number;
+  readonly potionsDrunk: number;
   readonly goldCollected: number;
   readonly bombsDetonated: number;
   readonly maxBombHits: number;
@@ -310,7 +311,7 @@ export const HERO_CLASS_CATALOG: Readonly<
     maxHp: 8,
     startingCharge: 0,
     perkSummary: '8 PV max. Le soin excédentaire des Potions devient du Bouclier.',
-    unlockRule: 'Atteindre l’étage 4 en une partie',
+    unlockRule: 'Boire 5 Potions en une seule partie',
   },
   artificer: {
     id: 'artificer',

@@ -112,6 +112,7 @@ body {
    BARRE SUPÉRIEURE FINE INTÉGRÉE (Zéro carte HUD flottante)
    ========================================================================== */
 .hud-header {
+  position: relative;
   flex-shrink: 0;
   padding-bottom: 10px;
   border-bottom: 2px solid var(--ink);
@@ -1180,13 +1181,90 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 7px;
+  padding: 3px 8px;
   border: 1.5px solid var(--ink);
   border-radius: 4px;
   background-color: var(--tile-base);
-  font-size: 0.7rem;
+  box-shadow: 0 2px 0 var(--ink);
+  font-family: var(--font-sans);
+  font-size: 0.72rem;
   font-weight: 700;
   color: var(--ink);
+  cursor: pointer;
+  transition: transform 60ms ease, box-shadow 60ms ease, background-color 100ms ease;
+}
+
+.active-seal-tag:active {
+  transform: translateY(1px);
+  box-shadow: 0 1px 0 var(--ink);
+}
+
+.active-seal-tag.is-selected {
+  background-color: var(--ink);
+  color: var(--tile-base);
+}
+
+.active-seal-tag.is-selected .seal-mini-svg {
+  color: var(--hero-trim);
+}
+
+.seal-tooltip {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 45;
+  display: grid;
+  grid-template-columns: 28px 1fr auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 2px solid var(--ink);
+  border-radius: 7px;
+  background-color: var(--tile-base);
+  box-shadow: 0 4px 0 var(--ink);
+  animation: overlayFadeIn 100ms ease-out both;
+}
+
+.seal-tooltip-icon {
+  width: 28px;
+  height: 28px;
+  color: var(--gold-ink);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.seal-tooltip-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  text-align: left;
+}
+
+.seal-tooltip-copy strong {
+  font-family: var(--font-serif);
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--ink);
+}
+
+.seal-tooltip-copy p {
+  font-size: 0.75rem;
+  line-height: 1.3;
+  color: var(--ink-muted);
+}
+
+.seal-tooltip-close {
+  width: 24px;
+  height: 24px;
+  border: 1.5px solid var(--ink);
+  border-radius: 4px;
+  background-color: var(--bg-paper);
+  color: var(--ink);
+  font-size: 0.75rem;
+  font-weight: 800;
+  cursor: pointer;
 }
 
 .seal-mini-svg {
@@ -1438,6 +1516,22 @@ body {
   box-shadow:
     inset 0 0 0 2px var(--hero-trim),
     0 2px 0 var(--ink);
+}
+
+.rule-stamp-altar {
+  background-color: #3B1318;
+  color: #F7E4E1;
+  border-color: var(--ink);
+}
+
+.modal-sheet {
+  max-height: 86dvh;
+}
+
+.rules-rows {
+  overflow-y: auto;
+  touch-action: pan-y;
+  padding-right: 4px;
 }
 
 /* Tuile Escalier : sortie d'étage immédiatement reconnaissable */

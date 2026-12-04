@@ -157,6 +157,7 @@ export function createInitialGameState(
     stats: {
       monstersSlain: 0,
       guardiansSlain: 0,
+      potionsDrunk: 0,
       goldCollected: 0,
       bombsDetonated: 0,
       maxBombHits: 0,
@@ -452,6 +453,7 @@ export function applyMove(state: GameState, direction: Direction): MoveResult {
 
     case 'potion': {
       const val = resolvedTile.value;
+      stats.potionsDrunk += 1;
       if (hp >= state.maxHp) {
         // Alchimiste : le soin excédentaire devient du Bouclier
         if (state.heroClass === 'alchemist' && shield < state.maxShield) {
